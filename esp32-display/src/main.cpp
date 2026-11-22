@@ -77,6 +77,10 @@ constexpr uint32_t kPeriodicRedrawMs = 500;
 constexpr uint32_t kStatusMessageMs = 3000;
 constexpr uint32_t kClearHoldMs = 1500;
 constexpr size_t kMaxExportEntries = 512;
+// BLE HID pacing. Typing faster than the BLE link delivers reports drops
+// key-up/shift reports on the PC: lost letters, wrong case, stuck keys.
+constexpr uint32_t kKeyDelayMs = 20;   // after every key
+constexpr uint32_t kLineDelayMs = 60;  // after every Enter
 constexpr uint32_t kColumnDelayMs = 0; // extra pause after each line typed over the BLE keyboard (0 = as fast as the BLE pacing allows)
 
 BleKeyboard gBleKeyboard(kBleKeyboardName, "LilyGo", 100);
@@ -163,6 +167,29 @@ uint32_t gStatusMessageUntilMs = 0;
 // one, instead of waiting for the next export button press.
 bool gLiveExportActive = false;
 
+// EPCs already typed since the last export press, so live mode types each
+// tag ONCE. The Pi reports every single read (several per second per tag);
+// typing on each of them is what spammed the PC with endless code+Enter.
+constexpr size_t kMaxTyped = 512;
+char gTyped[kMaxTyped][25];
+size_t gTypedCount = 0;
+void clearTyped() { gTypedCount = 0; }
+bool wasTyped(const char *epc) {
+  for (size_t i = 0; i < gTypedCount; ++i)
+    if (strcmp(gTyped[i], epc) == 0) return true;
+  return false;
+}
+// Returns true if newly added (= should be typed now).
+bool markTyped(const char *epc) {
+  if (wasTyped(epc)) return false;
+  if (gTypedCount < kMaxTyped) {
+    strncpy(gTyped[gTypedCount], epc, sizeof(gTyped[0]) - 1);
+    gTyped[gTypedCount][sizeof(gTyped[0]) - 1] = '\0';
+    ++gTypedCount;
+  }
+  return true;
+}
+
 // Feedback read back from the four optocoupler outputs. Captured each
 // loop; not yet wired to any display or outbound message.
 bool gOptoFeedback[4] = {false, false, false, false};
@@ -233,7 +260,7 @@ void applyTagReading(uint8_t antenna, const char *epc, int rssi, uint32_t count)
     gScreenDirty = true;
   }
 
-  if (gLiveExportActive && gBleKeyboard.isConnected()) {
+  if (gLiveExportActive && gBleKeyboard.isConnected() && markTyped(epc)) {
     String row = String(epc) + '\n'; // EPC only, like a barcode/QR scanner: code then Enter
     if (gTypingInProgress) {
       // A type (single row or full-table export) is already running and is
@@ -425,8 +452,20 @@ void exportYield() {
 
 void typeCharByChar(const String &text) {
   for (size_t i = 0; i < text.length() && !gExportAborted; ++i) {
-    gBleKeyboard.print(text[i]);
-    delay(8);
+    if (text[i] == '\n') {
+      // Make sure nothing is left "held" before Enter, then send Enter
+      // as its own clean press/release and release again: a lost release
+      // report is what makes Windows auto-repeat Enter forever.
+      gBleKeyboard.releaseAll();
+      delay(kKeyDelayMs);
+      gBleKeyboard.write(KEY_RETURN);
+      delay(kKeyDelayMs);
+      gBleKeyboard.releaseAll();
+      delay(kLineDelayMs);
+    } else {
+      gBleKeyboard.write(static_cast<uint8_t>(text[i]));
+      delay(kKeyDelayMs);
+    }
     // This runs with gTypingInProgress already set by the caller, so any
     // scan_result read here queues into gPendingLiveRows instead of typing
     // (see applyTagReading) - this just keeps the wire UART's hardware RX
@@ -476,6 +515,10 @@ void typeLogOverBleKeyboard() {
   // EPC only, one per line, like a barcode/QR scanner: code then Enter.
   for (size_t i = 0; i < gExportTotal && !gExportAborted; ++i) {
     const ExportEntry &entry = gExportLog[i];
+    if (!markTyped(entry.epc)) {  // same EPC seen on both channels: type it once
+      gExportDone = i + 1;
+      continue;
+    }
     String row = String(entry.epc) + '\n';
     typeCharByChar(row);
     gExportDone = i + 1;
@@ -523,6 +566,7 @@ void pollExportButton() {
   }
 
   sendScanControl("export");
+  clearTyped();
   gLiveExportActive = true;
 
   size_t exported = gExportLogSize;

@@ -224,3 +224,30 @@ There is no longer a CSV-over-Bluetooth-SPP export path (the earlier
 Bluetooth Classic link to the Pi is gone) - `../tools/pc_bluetooth_csv_receiver.py`
 and `../tools/pi_bluetooth_json_sender.py`, which talked to that link,
 are obsolete and kept only for reference.
+
+## Firmware update over the wire (OTA)
+
+Once a board runs firmware with this feature **and** the `min_spiffs.csv`
+partition table (two 1.9 MB app slots), it can be updated from the Pi web
+page (tab "ESP32 update"): upload `.pio/build/ttgo-t-display/firmware.bin`.
+The Pi pushes it over this same RS-422 link, one acknowledged chunk at a
+time; the new image goes into the spare slot and is only booted after
+`Update.end()` verifies it, so a failed or interrupted update leaves the
+old firmware running.
+
+| Direction | Line | Reply |
+| --- | --- | --- |
+| Pi -> ESP32 | `{"type":"ota_begin","size":N,"baud":230400}` | `{"type":"ota_ack","seq":-1,"ok":true}`, then both switch to `baud` |
+| Pi -> ESP32 | `{"type":"ota_sync"}` (at the new baud) | `{"type":"ota_ack","seq":-2,"ok":true}` |
+| Pi -> ESP32 | `{"type":"ota_data","seq":k,"crc":C,"d":"<base64, max 512 bytes>"}` | `{"type":"ota_ack","seq":k,"ok":true}` or `ok:false` + `msg` (`bad chunk`/`wrong seq` = Pi resends) |
+| Pi -> ESP32 | `{"type":"ota_end"}` | `{"type":"ota_ack","seq":-3,"ok":true}`, then the ESP32 reboots |
+| Pi -> ESP32 | `{"type":"ota_abort"}` | none; ESP32 drops the partial image |
+
+`crc` is a standard CRC-32 (zlib) of the decoded chunk. If the fast baud
+does not sync, the Pi waits for the ESP32's 8 s timeout (which aborts and
+returns it to 57600) and retries the whole update at 57600. A duplicate
+`seq` (lost ack) is acknowledged again without writing twice. Normal
+traffic (scan results, pings) pauses during an update.
+
+The first move to this firmware/partition table needs one USB flash; see
+`tools/make_full_bin.bat`.

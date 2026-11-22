@@ -38,6 +38,8 @@
 #include <ArduinoJson.h>
 #include <BleKeyboard.h>
 #include <TFT_eSPI.h>
+#include <Update.h>
+#include "mbedtls/base64.h"
 
 namespace {
 
@@ -69,7 +71,7 @@ constexpr uint8_t kWireRxPin = 39;
 constexpr uint8_t kWireTxPin = 13;
 constexpr uint32_t kWireBaud = 57600;
 
-constexpr size_t kLineBufferSize = 512;
+constexpr size_t kLineBufferSize = 1024;  // fits one OTA data line (512 bytes as base64 + JSON)
 constexpr uint32_t kDebounceMs = 250;
 constexpr uint32_t kChannelPinDebounceMs = 30;
 constexpr uint32_t kStaleTagMs = 5000;
@@ -309,6 +311,165 @@ void handlePing() {
   sendJsonToPi(reply);
 }
 
+// ---------------------------------------------------------------------
+// Firmware update over the RS-422 wire (no USB needed once this firmware
+// is on the board). The Pi drives it, one acknowledged chunk at a time:
+//   Pi  -> {"type":"ota_begin","size":N,"baud":230400}
+//   ESP -> {"type":"ota_ack","seq":-1,"ok":true}   (then both switch baud)
+//   Pi  -> {"type":"ota_sync"}                      at the new baud
+//   ESP -> {"type":"ota_ack","seq":-2,"ok":true}
+//   Pi  -> {"type":"ota_data","seq":k,"crc":C,"d":"<base64, <=512 bytes>"}
+//   ESP -> {"type":"ota_ack","seq":k,"ok":true}     (or ok:false + msg)
+//   Pi  -> {"type":"ota_end"}  -> ESP verifies, acks seq -3, reboots
+// If the Pi goes quiet for kOtaTimeoutMs the update is aborted, the old
+// firmware keeps running and the link drops back to kWireBaud.
+constexpr uint32_t kOtaTimeoutMs = 8000;
+bool gOtaActive = false;
+size_t gOtaSize = 0;
+size_t gOtaWritten = 0;
+int32_t gOtaNextSeq = 0;
+uint32_t gOtaLastRxMs = 0;
+uint32_t gOtaBaud = kWireBaud;
+
+uint32_t otaCrc32(const uint8_t *data, size_t len) {
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; ++b) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+void otaReply(int32_t seq, bool ok, const char *msg = nullptr) {
+  JsonDocument doc;
+  doc["type"] = "ota_ack";
+  doc["seq"] = seq;
+  doc["ok"] = ok;
+  if (msg) doc["msg"] = msg;
+  sendJsonToPi(doc);
+}
+
+void otaSetBaud(uint32_t baud) {
+  if (baud == gOtaBaud) return;
+  gWireSerial.flush();  // let the last reply leave at the old speed
+  delay(20);
+  gWireSerial.updateBaudRate(baud);
+  gOtaBaud = baud;
+}
+
+void otaStop(const char *why) {
+  if (gOtaActive) Update.abort();
+  gOtaActive = false;
+  otaSetBaud(kWireBaud);
+  gStatusMessage = String("Update stopped: ") + why;
+  gStatusMessageUntilMs = millis() + 10000;
+  gScreenDirty = true;
+  Serial.printf("[OTA] stopped: %s\n", why);
+}
+
+void drawOtaScreen() {
+  gScreen.fillSprite(TFT_BLACK);
+  gScreen.setTextColor(TFT_WHITE, TFT_BLACK);
+  gScreen.setTextDatum(TL_DATUM);
+  gScreen.drawString("Updating firmware...", 8, 10, 2);
+  const int pct = gOtaSize ? static_cast<int>(gOtaWritten * 100 / gOtaSize) : 0;
+  gScreen.drawRect(8, 50, 224, 22, TFT_WHITE);
+  gScreen.fillRect(10, 52, 220 * pct / 100, 18, TFT_GREEN);
+  gScreen.drawString(String(pct) + "%  " + String(gOtaWritten / 1024) + "/" + String(gOtaSize / 1024) + " KB", 8, 82, 2);
+  gScreen.drawString("Do not power off", 8, 108, 2);
+  gScreen.pushSprite(0, 0);
+}
+
+// Returns true if the line was an OTA message (handled here).
+bool handleOta(JsonDocument &doc, const char *type) {
+  if (strncmp(type, "ota_", 4) != 0) return false;
+  gOtaLastRxMs = millis();
+
+  if (strcmp(type, "ota_begin") == 0) {
+    if (gOtaActive) Update.abort();
+    gLiveExportActive = false;  // no keyboard typing during an update
+    gOtaSize = doc["size"] | 0;
+    const uint32_t baud = doc["baud"] | kWireBaud;
+    gOtaWritten = 0;
+    gOtaNextSeq = 0;
+    if (gOtaSize == 0 || !Update.begin(gOtaSize, U_FLASH)) {
+      gOtaActive = false;
+      otaReply(-1, false, gOtaSize == 0 ? "size missing" : Update.errorString());
+      return true;
+    }
+    gOtaActive = true;
+    otaReply(-1, true);
+    otaSetBaud(baud);
+    drawOtaScreen();
+    return true;
+  }
+  if (strcmp(type, "ota_sync") == 0) {
+    otaReply(-2, gOtaActive, gOtaActive ? nullptr : "not started");
+    return true;
+  }
+  if (strcmp(type, "ota_abort") == 0) {
+    otaStop("aborted by Pi");
+    return true;
+  }
+  if (!gOtaActive) {
+    otaReply(doc["seq"] | -9, false, "not started");
+    return true;
+  }
+  if (strcmp(type, "ota_data") == 0) {
+    const int32_t seq = doc["seq"] | -9;
+    if (seq == gOtaNextSeq - 1) {  // our ack got lost: already written, just ack again
+      otaReply(seq, true);
+      return true;
+    }
+    if (seq != gOtaNextSeq) {
+      otaReply(seq, false, "wrong seq");
+      return true;
+    }
+    const char *b64 = doc["d"] | "";
+    static uint8_t chunk[600];
+    size_t len = 0;
+    if (mbedtls_base64_decode(chunk, sizeof(chunk), &len, reinterpret_cast<const unsigned char *>(b64), strlen(b64)) != 0 ||
+        len == 0 || otaCrc32(chunk, len) != (doc["crc"] | 0u)) {
+      otaReply(seq, false, "bad chunk");  // Pi resends it
+      return true;
+    }
+    if (Update.write(chunk, len) != len) {
+      otaReply(seq, false, Update.errorString());
+      otaStop("flash write failed");
+      return true;
+    }
+    gOtaWritten += len;
+    ++gOtaNextSeq;
+    otaReply(seq, true);
+    static uint32_t lastDraw = 0;
+    if (millis() - lastDraw > 400) {
+      lastDraw = millis();
+      drawOtaScreen();
+    }
+    return true;
+  }
+  if (strcmp(type, "ota_end") == 0) {
+    if (gOtaWritten != gOtaSize || !Update.end(true)) {
+      otaReply(-3, false, gOtaWritten != gOtaSize ? "size mismatch" : Update.errorString());
+      otaStop("verify failed");
+      return true;
+    }
+    otaReply(-3, true);
+    gWireSerial.flush();
+    gScreen.fillSprite(TFT_BLACK);
+    gScreen.setTextColor(TFT_GREEN, TFT_BLACK);
+    gScreen.drawString("Update OK - restarting", 8, 55, 2);
+    gScreen.pushSprite(0, 0);
+    delay(500);
+    ESP.restart();
+  }
+  return true;
+}
+
+void pollOtaTimeout() {
+  if (gOtaActive && millis() - gOtaLastRxMs > kOtaTimeoutMs) otaStop("timeout");
+}
+
 void processLine(char *line, size_t length) {
   if (length == 0) return;
 
@@ -321,6 +482,8 @@ void processLine(char *line, size_t length) {
   gHeardPiFrame = true;
 
   const char *type = doc["type"] | "";
+  if (handleOta(doc, type)) return;
+  if (gOtaActive) return;  // nothing else runs during an update
   if (strcmp(type, "scan_result") == 0) {
     handleScanResult(doc);
   } else if (strcmp(type, "status") == 0 || strcmp(type, "hello") == 0) {
@@ -848,6 +1011,8 @@ void setup() {
 
 void loop() {
   pollWireSerial();
+  pollOtaTimeout();
+  if (gOtaActive) return;  // keep the loop tight while flashing: wire link only
   pollChannelPin();
   pollExportButton();
   pollClearButton();

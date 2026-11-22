@@ -553,6 +553,215 @@ int openEsp32Serial() {
     return -1;
 }
 
+// ------------------------------------------------- ESP32 firmware update ---
+// Pushes a new ESP32 firmware image over the RS-422 wire (see the OTA
+// section in the ESP32 main.cpp / PROTOCOL.md). Runs inside esp32Loop, the
+// only thread that writes to that serial port, so normal traffic pauses.
+
+struct OtaState {
+    std::string state = "idle";  // idle | queued | running | done | error
+    size_t sent = 0;
+    size_t total = 0;
+    int baud = 57600;
+    std::string message;
+};
+std::mutex otaMutex;
+OtaState ota;
+std::vector<unsigned char> otaImage;
+std::atomic<bool> otaPending{false};
+
+void otaSet(const std::string& state, const std::string& message) {
+    std::lock_guard<std::mutex> lock(otaMutex);
+    ota.state = state;
+    ota.message = message;
+    std::cerr << "ESP32 OTA: " << state << " - " << message << std::endl;
+}
+
+std::string base64Encode(const unsigned char* data, size_t len) {
+    static constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((len + 2) / 3 * 4);
+    for (size_t i = 0; i < len; i += 3) {
+        const uint32_t n = (uint32_t(data[i]) << 16) | (i + 1 < len ? uint32_t(data[i + 1]) << 8 : 0) | (i + 2 < len ? data[i + 2] : 0);
+        out += table[(n >> 18) & 63];
+        out += table[(n >> 12) & 63];
+        out += i + 1 < len ? table[(n >> 6) & 63] : '=';
+        out += i + 2 < len ? table[n & 63] : '=';
+    }
+    return out;
+}
+
+uint32_t crc32(const unsigned char* data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+void setSerialBaud(int fd, int baud) {
+    termios settings{};
+    tcgetattr(fd, &settings);
+    const speed_t speed = baud == 230400 ? B230400 : baud == 115200 ? B115200 : B57600;
+    cfsetispeed(&settings, speed);
+    cfsetospeed(&settings, speed);
+    tcdrain(fd);
+    tcsetattr(fd, TCSANOW, &settings);
+    tcflush(fd, TCIFLUSH);
+}
+
+bool writeLine(int fd, const std::string& line) {
+    const std::string data = line + "\n";
+    size_t done = 0;
+    while (done < data.size()) {
+        const ssize_t n = write(fd, data.data() + done, data.size() - done);
+        if (n <= 0) return false;
+        done += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+struct OtaAck {
+    bool got = false;
+    bool ok = false;
+    std::string msg;
+};
+
+// Waits for {"type":"ota_ack","seq":seq,...}; other lines are handed to the
+// normal handler (e.g. a channel switch that happens meanwhile).
+OtaAck waitOtaAck(int fd, int seq, int timeoutMs, std::string& rx) {
+    OtaAck ack;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        size_t nl;
+        while ((nl = rx.find('\n')) != std::string::npos) {
+            std::string line = rx.substr(0, nl);
+            rx.erase(0, nl + 1);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (jsonValue(line, "type") == "ota_ack") {
+                if (jsonInteger(line, "seq", -100) != seq) continue;  // stale ack
+                ack.got = true;
+                static const std::regex okTrue("\"ok\"\\s*:\\s*true");
+                ack.ok = std::regex_search(line, okTrue);
+                ack.msg = jsonValue(line, "msg");
+                return ack;
+            }
+            processEsp32Line(line);
+        }
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(fd, &set);
+        timeval tv{0, 50000};
+        if (select(fd + 1, &set, nullptr, nullptr, &tv) > 0) {
+            char buf[1024];
+            const ssize_t n = read(fd, buf, sizeof(buf));
+            if (n > 0) rx.append(buf, static_cast<size_t>(n));
+            if (rx.size() > 16384) rx.clear();
+        }
+    }
+    return ack;
+}
+
+// One full update attempt at the given baud. Returns "" on success, or an
+// error text. sets retryable=true when a slower retry makes sense.
+std::string otaAttempt(int fd, const std::vector<unsigned char>& image, int baud, bool& retryable) {
+    retryable = false;
+    std::string rx;
+    tcflush(fd, TCIFLUSH);
+    writeLine(fd, "{\"type\":\"ota_begin\",\"size\":" + std::to_string(image.size()) + ",\"baud\":" + std::to_string(baud) + "}");
+    OtaAck ack = waitOtaAck(fd, -1, 6000, rx);
+    if (!ack.got) return "ESP32 did not answer - its firmware does not support updates over the wire yet (needs one USB flash first)";
+    if (!ack.ok) return "ESP32 refused the update: " + ack.msg + " (image too big for the partition, or old partition table: needs one USB flash)";
+
+    if (baud != 57600) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));  // ESP32 switches after its reply
+        setSerialBaud(fd, baud);
+        rx.clear();
+        bool synced = false;
+        for (int i = 0; i < 4 && !synced; ++i) {
+            writeLine(fd, "{\"type\":\"ota_sync\"}");
+            synced = waitOtaAck(fd, -2, 700, rx).ok;
+        }
+        if (!synced) {
+            setSerialBaud(fd, 57600);
+            retryable = true;
+            return "no answer at " + std::to_string(baud) + " baud";
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(otaMutex);
+        ota.baud = baud;
+        ota.sent = 0;
+    }
+
+    constexpr size_t Chunk = 512;
+    const int chunks = static_cast<int>((image.size() + Chunk - 1) / Chunk);
+    for (int seq = 0; seq < chunks; ++seq) {
+        const size_t off = static_cast<size_t>(seq) * Chunk;
+        const size_t len = std::min(Chunk, image.size() - off);
+        const std::string line = "{\"type\":\"ota_data\",\"seq\":" + std::to_string(seq) + ",\"crc\":" +
+                                 std::to_string(crc32(image.data() + off, len)) + ",\"d\":\"" + base64Encode(image.data() + off, len) + "\"}";
+        bool ok = false;
+        std::string lastMsg = "no answer";
+        for (int tries = 0; tries < 6 && !ok; ++tries) {
+            if (!writeLine(fd, line)) return "serial write failed";
+            ack = waitOtaAck(fd, seq, 2000, rx);
+            ok = ack.ok;
+            if (ack.got && !ack.ok) lastMsg = ack.msg;
+            if (ack.got && !ack.ok && ack.msg != "bad chunk" && ack.msg != "wrong seq") break;  // fatal on the ESP32 side
+        }
+        if (!ok) {
+            writeLine(fd, "{\"type\":\"ota_abort\"}");
+            setSerialBaud(fd, 57600);
+            retryable = baud != 57600 && lastMsg == "no answer";
+            return "chunk " + std::to_string(seq) + " failed: " + lastMsg;
+        }
+        std::lock_guard<std::mutex> lock(otaMutex);
+        ota.sent = off + len;
+    }
+    writeLine(fd, "{\"type\":\"ota_end\"}");
+    ack = waitOtaAck(fd, -3, 20000, rx);
+    setSerialBaud(fd, 57600);
+    if (!ack.got) return "no answer after the last chunk (ESP32 may still be on the old firmware)";
+    if (!ack.ok) return "ESP32 rejected the image: " + ack.msg;
+    return "";
+}
+
+void runOta(int fd) {
+    std::vector<unsigned char> image;
+    {
+        std::lock_guard<std::mutex> lock(otaMutex);
+        image.swap(otaImage);
+        ota.state = "running";
+        ota.sent = 0;
+        ota.total = image.size();
+        ota.message = "starting";
+    }
+    std::cerr << "ESP32 OTA: sending " << image.size() << " bytes" << std::endl;
+    bool retryable = false;
+    std::string error = otaAttempt(fd, image, 230400, retryable);
+    if (!error.empty() && retryable) {
+        otaSet("running", "fast link failed (" + error + "), retrying at 57600 baud");
+        std::this_thread::sleep_for(std::chrono::seconds(9));  // ESP32 times out and drops back to 57600
+        error = otaAttempt(fd, image, 57600, retryable);
+    }
+    {
+        std::lock_guard<std::mutex> lock(esp32QueueMutex);
+        esp32Queue.clear();  // stale lines from the update window
+    }
+    if (error.empty()) otaSet("done", "update OK - ESP32 is restarting with the new firmware");
+    else otaSet("error", error);
+}
+
+std::string otaJson() {
+    std::lock_guard<std::mutex> lock(otaMutex);
+    std::ostringstream out;
+    out << "{\"state\":\"" << ota.state << "\",\"sent\":" << ota.sent << ",\"total\":" << ota.total << ",\"baud\":" << ota.baud
+        << ",\"message\":\"" << jsonEscape(ota.message) << "\",\"esp32\":" << (esp32Connected ? "true" : "false") << "}";
+    return out.str();
+}
+
 void esp32Loop() {
     bool loggedMissing = false;
     while (esp32BridgeRunning) {
@@ -572,6 +781,11 @@ void esp32Loop() {
         std::string rxBuffer;
         bool linkOk = true;
         while (linkOk && esp32BridgeRunning) {
+            if (otaPending.exchange(false)) {
+                runOta(serial);
+                lastHeartbeat = std::chrono::steady_clock::now();
+                rxBuffer.clear();
+            }
             std::string line;
             {
                 std::lock_guard<std::mutex> lock(esp32QueueMutex);
@@ -1266,7 +1480,8 @@ bool readRequest(int client, HttpRequest& request) {
     std::transform(lowerHead.begin(), lowerHead.end(), lowerHead.begin(), [](unsigned char c) { return std::tolower(c); });
     const auto cl = lowerHead.find("content-length:");
     if (cl != std::string::npos) contentLength = std::strtoul(head.c_str() + cl + 15, nullptr, 10);
-    if (contentLength > 65536) return false;
+    const size_t maxBody = (request.method == "POST" && request.path == "/api/esp32/ota") ? 4 * 1024 * 1024 : 65536;
+    if (contentLength > maxBody) return false;
     request.body = raw.substr(headerEnd + 4);
     while (request.body.size() < contentLength) {
         const ssize_t n = recv(client, buffer, sizeof(buffer), 0);
@@ -1462,6 +1677,33 @@ void handleClient(int client) {
             int status = 200;
             const std::string body = runTagJob(job, status);
             out = httpResponse(status == 200 ? "200 OK" : std::to_string(status) + " Error", json, body);
+        }
+    } else if (m == "GET" && p == "/api/esp32/ota") {
+        ok(otaJson());
+    } else if (m == "POST" && p == "/api/esp32/ota") {
+        const std::string& b = req.body;
+        std::string state;
+        {
+            std::lock_guard<std::mutex> lock(otaMutex);
+            state = ota.state;
+        }
+        if (state == "running" || state == "queued" || otaPending) {
+            out = httpResponse("409 Conflict", json, "{\"status\":\"error\",\"message\":\"an update is already running\"}");
+        } else if (!esp32Connected) {
+            out = httpResponse("503 Error", json, "{\"status\":\"error\",\"message\":\"ESP32 link is not connected\"}");
+        } else if (b.size() < 65536 || b.size() > 0x1E0000 || static_cast<unsigned char>(b[0]) != 0xE9) {
+            bad(b.size() > 0x1E0000 ? "firmware is bigger than the 1.9 MB app partition" : "not an ESP32 firmware .bin (use .pio/build/<env>/firmware.bin)");
+        } else {
+            {
+                std::lock_guard<std::mutex> lock(otaMutex);
+                otaImage.assign(b.begin(), b.end());
+                ota.state = "queued";
+                ota.sent = 0;
+                ota.total = b.size();
+                ota.message = "queued";
+            }
+            otaPending = true;
+            ok("{\"status\":\"success\",\"message\":\"update started\",\"size\":" + std::to_string(b.size()) + "}");
         }
     } else if (m == "GET" && p == "/api/get-ip") {
         ok("{\"ip\":\"" + localIp() + "\",\"gateway\":\"" + defaultGateway() + "\",\"status\":\"ok\"}");

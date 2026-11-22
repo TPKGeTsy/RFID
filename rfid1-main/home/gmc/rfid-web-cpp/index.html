@@ -110,6 +110,7 @@
     <button data-tab="write" data-t="tabWrite">Write Tag</button>
     <button data-tab="antenna" data-t="tabAntenna">Antennas</button>
     <button data-tab="network" data-t="tabNetwork">Network</button>
+    <button data-tab="esp32" data-t="tabEsp32">ESP32 update</button>
   </nav>
 </header>
 
@@ -239,6 +240,20 @@
     </div>
   </section>
 
+  <!-- ESP32 FIRMWARE -->
+  <section class="tab" id="tab-esp32" hidden>
+    <div class="card">
+      <h2 data-t="otaTitle">ESP32 firmware update (over the wire, no USB)</h2>
+      <p class="muted" data-t="otaHelp">Pick firmware.bin and press Update. Takes about 2-7 minutes. Keep the Pi and ESP32 powered. The old firmware keeps running if anything fails.</p>
+      <div class="row">
+        <input type="file" id="ota-file" accept=".bin">
+        <button id="btn-ota" class="btn primary" data-t="otaStart">Update ESP32</button>
+      </div>
+      <div class="bar" style="height:14px;border-radius:7px;background:var(--chip);margin-top:14px;padding:0;overflow:hidden"><i id="ota-bar" style="display:block;height:100%;width:0;background:var(--ok);transition:width .3s"></i></div>
+      <p class="msg" id="ota-msg"></p>
+    </div>
+  </section>
+
   <!-- NETWORK -->
   <section class="tab" id="tab-network" hidden>
     <div class="card">
@@ -264,7 +279,7 @@ const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ==
 
 // ---------- i18n ----------
 const T = {
-  en: { reader: 'Reader', start: 'Start', stop: 'Stop', modeNormal: 'Normal', modeBuffer: 'Buffer (fast)', tabScan: 'Scan', tab3d: '3D Position', tabWrite: 'Write Tag', tabAntenna: 'Antennas', tabNetwork: 'Network',
+  en: { reader: 'Reader', start: 'Start', stop: 'Stop', modeNormal: 'Normal', modeBuffer: 'Buffer (fast)', tabScan: 'Scan', tab3d: '3D Position', tabWrite: 'Write Tag', tabAntenna: 'Antennas', tabNetwork: 'Network', tabEsp32: 'ESP32 update', otaTitle: 'ESP32 firmware update (over the wire, no USB)', otaHelp: 'Pick firmware.bin and press Update. Takes about 2-7 minutes. Keep the Pi and ESP32 powered. The old firmware keeps running if anything fails.', otaStart: 'Update ESP32', otaPick: 'Pick the firmware.bin file first', otaUploading: 'Uploading to the Pi...', otaSending: 'Sending to ESP32', otaDone: 'Done - ESP32 restarted with the new firmware', otaLeave: 'Updating - do not close this page or power off',
     allAnt: 'All antennas', gateAuto: 'CH: follow ESP32', gateAll: 'All antennas', chOff: 'other channel', chNone: 'CH: all (no ESP32)', srcNormal: 'Normal log', srcBuffer: 'Buffer log', refresh: 'Refresh', clear: 'Clear', csv: 'Export CSV', time: 'Time', ant: 'Ant', count: 'Count', noData: 'No readings yet',
     near: 'Near', far: 'Far', hint3d: 'Drag = rotate · Right-drag / Shift = pan · Wheel / pinch = zoom · Double-click = reset', vTop: 'Top', vFront: 'Front', vSide: 'Side', nearest: 'Nearest first', window: 'Window', noTags3d: 'No tags - press Start',
     note3d: 'Position is an estimate from the RSSI at each antenna (stronger = closer). Set antenna positions in the Antennas tab.',
@@ -273,7 +288,7 @@ const T = {
     history: 'History', from: 'From', to: 'To', result: 'Result', antSettings: 'Antenna settings', enabled: 'On', power: 'Power (dBm)', applied: 'Reader now', setAll: 'Set all', apply: 'Apply', save: 'Save',
     antNote: 'Saved on the Pi (rfid-config.json) - survives refresh and reboot. "Reader now" = power the reader confirmed during the last scan. Positions/angles are for the 3D view: X = left/right, Y = real mounting height (floor to antenna centre), used for upper/lower level, Z = along the passage. Yaw (top view): 0 = facing +Z along the passage, 90 = facing right (+X), -90 = facing left. Tilt: + up, - down. Beam = antenna beam width (patch ~60-70).', yaw: 'Yaw °', tilt: 'Tilt °', beam: 'Beam °', showBeam: 'Beams', dirAB: 'Gate 1 → 2', dirBA: 'Gate 2 → 1', dirName: 'Gate 1 → 2 means', dirIn: 'IN', dirOut: 'OUT', dirNone: '-', levelSplit: 'Level split', showLevel: 'Levels', lvUp: 'Upper', lvDown: 'Lower', lvUnsure: 'Unsure', height: 'Height',
     scanning: 'Scanning', stopped: 'Stopped', detected: 'Tag detected', idle: 'No tag', tags: 'tags', pickTag: 'Pick a target tag first', working: 'Working...', saved: 'Saved' },
-  th: { reader: 'Reader', start: 'เริ่ม', stop: 'หยุด', modeNormal: 'ปกติ', modeBuffer: 'Buffer (เร็ว)', tabScan: 'สแกน', tab3d: 'ตำแหน่ง 3D', tabWrite: 'เขียนแท็ก', tabAntenna: 'เสา', tabNetwork: 'เครือข่าย',
+  th: { reader: 'Reader', start: 'เริ่ม', stop: 'หยุด', modeNormal: 'ปกติ', modeBuffer: 'Buffer (เร็ว)', tabScan: 'สแกน', tab3d: 'ตำแหน่ง 3D', tabWrite: 'เขียนแท็ก', tabAntenna: 'เสา', tabNetwork: 'เครือข่าย', tabEsp32: 'อัปเดต ESP32', otaTitle: 'อัปเดตเฟิร์มแวร์ ESP32 (ผ่านสาย ไม่ต้องเสียบ USB)', otaHelp: 'เลือกไฟล์ firmware.bin แล้วกดอัปเดต ใช้เวลาประมาณ 2-7 นาที ห้ามปิดไฟ Pi/ESP32 ระหว่างอัปเดต ถ้าล้มเหลว ESP32 จะใช้เวอร์ชันเดิมต่อ', otaStart: 'อัปเดต ESP32', otaPick: 'เลือกไฟล์ firmware.bin ก่อน', otaUploading: 'กำลังอัปโหลดไฟล์ขึ้น Pi...', otaSending: 'กำลังส่งเข้า ESP32', otaDone: 'สำเร็จ - ESP32 รีสตาร์ทด้วยเวอร์ชันใหม่แล้ว', otaLeave: 'กำลังอัปเดต - ห้ามปิดไฟ',
     allAnt: 'ทุกเสา', gateAuto: 'CH: ตาม ESP32', gateAll: 'ทุกเสา', chOff: 'ไม่ได้อยู่ CH นี้', chNone: 'CH: ทุกเสา (ไม่มี ESP32)', srcNormal: 'Log ปกติ', srcBuffer: 'Log Buffer', refresh: 'รีเฟรช', clear: 'ล้าง', csv: 'ดาวน์โหลด CSV', time: 'เวลา', ant: 'เสา', count: 'จำนวน', noData: 'ยังไม่มีข้อมูล',
     near: 'ใกล้', far: 'ไกล', hint3d: 'ลาก = หมุน · คลิกขวาลาก / Shift = เลื่อน · ล้อเมาส์ / 2 นิ้ว = ซูม · ดับเบิลคลิก = รีเซ็ต', vTop: 'บน', vFront: 'หน้า', vSide: 'ข้าง', nearest: 'ใกล้สุดก่อน', window: 'ช่วงเวลา', noTags3d: 'ยังไม่มีแท็ก - กดเริ่ม',
     note3d: 'ตำแหน่งเป็นค่าประมาณจาก RSSI ของแต่ละเสา (แรง = ใกล้) ตั้งตำแหน่งเสาได้ที่แท็บ "เสา"',
@@ -282,7 +297,7 @@ const T = {
     history: 'ประวัติ', from: 'จาก', to: 'เป็น', result: 'ผล', antSettings: 'ตั้งค่าเสา', enabled: 'เปิด', power: 'กำลัง (dBm)', applied: 'ที่ Reader ใช้จริง', setAll: 'ตั้งทุกเสา', apply: 'ใช้', save: 'บันทึก',
     antNote: 'บันทึกไว้บน Pi (rfid-config.json) รีเฟรชหน้า/รีบูตค่ายังอยู่ "ที่ Reader ใช้จริง" = ค่าที่ Reader ตอบรับตอนสแกนล่าสุด ตำแหน่ง/มุมใช้กับหน้า 3D: X = ซ้าย/ขวา, Y = ความสูงจริงของเสา (พื้นถึงกลางเสา) ใช้แยกชั้นบน/ล่าง, Z = ตามทางเดิน. Yaw (มองจากบน): 0 = หันตามทางเดิน (+Z), 90 = หันขวา (+X), -90 = หันซ้าย. Tilt: + เงย, - ก้ม. Beam = ความกว้างลำคลื่นเสา (patch ประมาณ 60-70)', yaw: 'หัน °', tilt: 'ก้มเงย °', beam: 'ลำคลื่น °', showBeam: 'ลำคลื่น', dirAB: 'ประตู 1 → 2', dirBA: 'ประตู 2 → 1', dirName: 'ประตู 1 → 2 คือ', dirIn: 'เข้า', dirOut: 'ออก', dirNone: '-', levelSplit: 'แบ่งชั้นที่', showLevel: 'แสดงชั้น', lvUp: 'ชั้นบน', lvDown: 'ชั้นล่าง', lvUnsure: 'ไม่แน่ใจ', height: 'สูง',
     scanning: 'กำลังสแกน', stopped: 'หยุด', detected: 'เจอแท็ก', idle: 'ไม่มีแท็ก', tags: 'แท็ก', pickTag: 'เลือกแท็กเป้าหมายก่อน', working: 'กำลังทำงาน...', saved: 'บันทึกแล้ว' },
-  zh: { reader: '读写器', start: '开始', stop: '停止', modeNormal: '普通', modeBuffer: '缓冲 (快速)', tabScan: '扫描', tab3d: '3D 位置', tabWrite: '写标签', tabAntenna: '天线', tabNetwork: '网络',
+  zh: { reader: '读写器', start: '开始', stop: '停止', modeNormal: '普通', modeBuffer: '缓冲 (快速)', tabScan: '扫描', tab3d: '3D 位置', tabWrite: '写标签', tabAntenna: '天线', tabNetwork: '网络', tabEsp32: 'ESP32 更新', otaTitle: 'ESP32 固件更新 (通过线缆, 无需 USB)', otaHelp: '选择 firmware.bin 后点击更新, 约 2-7 分钟。更新期间不要断电。失败时 ESP32 继续使用旧固件。', otaStart: '更新 ESP32', otaPick: '请先选择 firmware.bin', otaUploading: '正在上传到 Pi...', otaSending: '正在发送到 ESP32', otaDone: '完成 - ESP32 已用新固件重启', otaLeave: '更新中 - 请勿断电',
     allAnt: '全部天线', gateAuto: 'CH: 跟随 ESP32', gateAll: '全部天线', chOff: '非当前通道', chNone: 'CH: 全部 (无 ESP32)', srcNormal: '普通记录', srcBuffer: '缓冲记录', refresh: '刷新', clear: '清除', csv: '导出 CSV', time: '时间', ant: '天线', count: '次数', noData: '暂无数据',
     near: '近', far: '远', hint3d: '拖动 = 旋转 · 右键/Shift 拖动 = 平移 · 滚轮/双指 = 缩放 · 双击 = 复位', vTop: '俯视', vFront: '正视', vSide: '侧视', nearest: '最近优先', window: '时间窗', noTags3d: '无标签 - 请开始扫描',
     note3d: '位置根据各天线 RSSI 估算 (越强越近)。天线位置在"天线"页设置。',
@@ -327,6 +342,7 @@ document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
   if (tab === 'scan') loadLog();
   if (tab === 'antenna') loadConfig();
   if (tab === 'network') loadNetwork();
+  if (tab === 'esp32') pollOta();
   if (tab === '3d') resizeScene();
 });
 
@@ -947,6 +963,40 @@ async function pollLive() {
   }
   setTimeout(pollLive, 300);
 }
+
+
+// ---------- ESP32 firmware update ----------
+let otaTimer = null;
+function showOta(o) {
+  const pct = o.total ? Math.round(o.sent * 100 / o.total) : 0;
+  $('ota-bar').style.width = (o.state === 'done' ? 100 : pct) + '%';
+  $('ota-bar').style.background = o.state === 'error' ? 'var(--bad)' : 'var(--ok)';
+  if (o.state === 'running' || o.state === 'queued')
+    msg($('ota-msg'), `${t('otaSending')} ${pct}% (${Math.round(o.sent / 1024)}/${Math.round(o.total / 1024)} KB, ${o.baud} baud) · ${o.message} · ${t('otaLeave')}`);
+  else if (o.state === 'done') msg($('ota-msg'), t('otaDone'), 'ok');
+  else if (o.state === 'error') msg($('ota-msg'), o.message, 'bad');
+  $('btn-ota').disabled = o.state === 'running' || o.state === 'queued';
+}
+async function pollOta() {
+  clearTimeout(otaTimer);
+  try {
+    const o = await api('/api/esp32/ota');
+    showOta(o);
+    if (o.state === 'running' || o.state === 'queued') otaTimer = setTimeout(pollOta, 1000);
+  } catch (e) { msg($('ota-msg'), e.message, 'bad'); }
+}
+$('btn-ota').onclick = async () => {
+  const f = $('ota-file').files[0];
+  if (!f) return msg($('ota-msg'), t('otaPick'), 'bad');
+  $('btn-ota').disabled = true;
+  msg($('ota-msg'), t('otaUploading'));
+  try {
+    const res = await fetch('/api/esp32/ota', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.message || res.statusText);
+    pollOta();
+  } catch (e) { msg($('ota-msg'), e.message, 'bad'); $('btn-ota').disabled = false; }
+};
 
 // ---------- boot ----------
 applyLang();

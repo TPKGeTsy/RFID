@@ -112,6 +112,8 @@ struct Config {
     // Which channel to scan: -1 = follow the ESP32 channel switch, 0 = all
     // antennas, 1 = channel 1 (antennas 1-2), 2 = channel 2 (antennas 3-4).
     int gateMode = -1;
+    // ESP32 panel shows/types the decoded text instead of hex when the EPC is text.
+    bool esp32Text = true;
 };
 
 std::array<AntennaState, ReceiverCount> antennaStates;
@@ -245,6 +247,23 @@ bool hexToBytes(std::string hex, std::vector<unsigned char>& out) {
     return true;
 }
 
+// EPC hex -> readable text, when the EPC holds ASCII (e.g. written as a
+// label like "U704-RSB-2R-110"). Trailing 00 padding is dropped. Returns ""
+// if any byte is not printable ASCII, so normal numeric EPCs stay hex.
+std::string epcText(const std::string& hex) {
+    if (hex.empty() || hex.size() % 2) return "";
+    std::string text;
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        const int byte = std::stoi(hex.substr(i, 2), nullptr, 16);
+        text.push_back(static_cast<char>(byte));
+    }
+    while (!text.empty() && (text.back() == '\0' || text.back() == ' ')) text.pop_back();
+    if (text.size() < 2) return "";
+    for (const char c : text)
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E) return "";
+    return text;
+}
+
 std::string upper(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
@@ -305,7 +324,7 @@ std::string configToJson(const Config& c) {
     arr("yaw", c.yaw);
     arr("tilt", c.tilt);
     arr("beam", c.beam);
-    out << "],\"level_split\":" << c.levelSplit << ",\"gate_mode\":" << c.gateMode << "}";
+    out << "],\"level_split\":" << c.levelSplit << ",\"gate_mode\":" << c.gateMode << ",\"esp32_text\":" << (c.esp32Text ? "true" : "false") << "}";
     return out.str();
 }
 
@@ -345,6 +364,7 @@ bool applyConfigJson(Config& c, const std::string& body, std::string& error) {
     if (!angles("yaw", c.yaw, -360, 360)) return false;
     if (!angles("tilt", c.tilt, -90, 90)) return false;
     if (!angles("beam", c.beam, 10, 180)) return false;
+    if (jsonHasKey(body, "esp32_text")) c.esp32Text = body.find("\"esp32_text\":true") != std::string::npos || body.find("\"esp32_text\": true") != std::string::npos;
     if (jsonHasKey(body, "gate_mode")) {
         const int g = jsonInteger(body, "gate_mode", -2);
         if (g < -1 || g > 2) { error = "gate_mode must be -1, 0, 1 or 2"; return false; }
@@ -412,8 +432,15 @@ std::string buildStatusJson(bool scanning) {
 
 std::string buildScanResultJson(const Reading& reading) {
     std::ostringstream out;
+    // The ESP32 shows and types the "epc" field as-is: send the text form
+    // when the tag holds text (and the setting is on), otherwise hex.
+    std::string shown = reading.epc;
+    if (configSnapshot().esp32Text) {
+        const std::string text = epcText(reading.epc);
+        if (!text.empty()) shown = text;
+    }
     out << "{\"type\":\"scan_result\",\"antenna\":" << reading.antenna
-        << ",\"epc\":\"" << jsonEscape(reading.epc) << "\""
+        << ",\"epc\":\"" << jsonEscape(shown) << "\""
         << ",\"rssi\":" << reading.rssi
         << ",\"count\":" << reading.count
         << ",\"ts\":" << epochMillisNow() << "}";
@@ -1261,7 +1288,7 @@ std::string queryParam(const std::string& query, const std::string& key) {
 
 std::string readingJson(const Reading& r) {
     return "{\"timestamp\":\"" + r.timestamp + "\",\"antenna\":" + std::to_string(r.antenna) + ",\"epc\":\"" + jsonEscape(r.epc) +
-           "\",\"rssi\":" + std::to_string(r.rssi) + ",\"rssi_max\":" + std::to_string(r.rssiMax) + ",\"count\":" + std::to_string(r.count) + "}";
+           "\",\"text\":\"" + jsonEscape(epcText(r.epc)) + "\",\"rssi\":" + std::to_string(r.rssi) + ",\"rssi_max\":" + std::to_string(r.rssiMax) + ",\"count\":" + std::to_string(r.count) + "}";
 }
 
 std::string readingsJson(const std::vector<Reading>& list, int filterAntenna) {
@@ -1308,7 +1335,7 @@ std::string liveJson(int windowMs) {
         if (nowMs - kv.second.lastMs > windowMs) continue;
         if (!first) out << ",";
         first = false;
-        out << "{\"epc\":\"" << kv.first << "\",\"age\":" << nowMs - kv.second.lastMs << ",\"ant\":[";
+        out << "{\"epc\":\"" << kv.first << "\",\"text\":\"" << jsonEscape(epcText(kv.first)) << "\",\"age\":" << nowMs - kv.second.lastMs << ",\"ant\":[";
         for (int i = 0; i < ReceiverCount; ++i) {
             const auto& a = kv.second.ant[i];
             if (i) out << ",";
@@ -1322,9 +1349,9 @@ std::string liveJson(int windowMs) {
 }
 
 std::string csvExport(const std::vector<Reading>& list) {
-    std::string csv = "timestamp,antenna,epc,rssi,rssi_max,count\n";
+    std::string csv = "timestamp,antenna,epc,text,rssi,rssi_max,count\n";
     for (const auto& r : list)
-        csv += r.timestamp + "," + std::to_string(r.antenna) + "," + r.epc + "," + std::to_string(r.rssi) + "," + std::to_string(r.rssiMax) + "," + std::to_string(r.count) + "\n";
+        csv += r.timestamp + "," + std::to_string(r.antenna) + "," + r.epc + ",\"" + std::regex_replace(epcText(r.epc), std::regex("\""), "\"\"") + "\"," + std::to_string(r.rssi) + "," + std::to_string(r.rssiMax) + "," + std::to_string(r.count) + "\n";
     return csv;
 }
 
@@ -1353,7 +1380,7 @@ std::string runTagJob(const std::shared_ptr<TagJob>& job, int& httpStatus) {
     if (!result.readBack.empty()) out << ",\"read_back\":\"" << result.readBack << "\"";
     out << ",\"seen\":[";
     for (size_t i = 0; i < result.seen.size(); ++i)
-        out << (i ? "," : "") << "{\"epc\":\"" << result.seen[i].epc << "\",\"rssi\":" << result.seen[i].rssi << "}";
+        out << (i ? "," : "") << "{\"epc\":\"" << result.seen[i].epc << "\",\"text\":\"" << jsonEscape(epcText(result.seen[i].epc)) << "\",\"rssi\":" << result.seen[i].rssi << "}";
     out << "]}";
     return out.str();
 }

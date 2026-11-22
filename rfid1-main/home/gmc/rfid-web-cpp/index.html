@@ -124,6 +124,7 @@
         <button id="btn-refresh" class="btn" data-t="refresh">Refresh</button>
         <button id="btn-clear" class="btn" data-t="clear">Clear</button>
         <button id="btn-csv" class="btn" data-t="csv">Export CSV</button>
+        <label class="row muted"><input type="checkbox" id="esp32-text" checked> <span data-t="esp32Text">ESP32 types text</span></label>
         <span class="spacer"></span>
         <span class="muted" id="log-info"></span>
       </div>
@@ -196,8 +197,11 @@
         <label class="f"><span data-t="memory">Memory</span>
           <select id="w-mem"><option value="epc">EPC</option><option value="user">USER</option></select></label>
         <label class="f" id="w-ptr-wrap" hidden><span data-t="wordPtr">Start word</span><input type="number" id="w-ptr" value="0" min="0"></label>
-        <label class="f"><span><span data-t="newData">New data (hex)</span> <span class="muted" id="w-len"></span></span>
-          <input id="w-data" class="mono" placeholder="E28011700000020000000001" autocomplete="off" spellcheck="false"></label>
+        <label class="f"><span data-t="format">Format</span>
+          <select id="w-fmt"><option value="text" data-t="fmtText">Text (e.g. U704-RSB-2R-110)</option><option value="hex">HEX</option></select></label>
+        <label class="f"><span><span data-t="newData">New data</span> <span class="muted" id="w-len"></span></span>
+          <input id="w-data" class="mono" placeholder="U704-RSB-2R-110" autocomplete="off" spellcheck="false">
+          <span class="muted mono" id="w-hexprev" style="font-weight:400;word-break:break-all"></span></label>
         <label class="f"><span data-t="password">Access password</span><input id="w-pwd" class="mono" value="00000000" maxlength="8"></label>
       </div>
       <div class="row" style="margin-top:12px">
@@ -265,7 +269,7 @@ const T = {
     near: 'Near', far: 'Far', hint3d: 'Drag = rotate · Right-drag / Shift = pan · Wheel / pinch = zoom · Double-click = reset', vTop: 'Top', vFront: 'Front', vSide: 'Side', nearest: 'Nearest first', window: 'Window', noTags3d: 'No tags - press Start',
     note3d: 'Position is an estimate from the RSSI at each antenna (stronger = closer). Set antenna positions in the Antennas tab.',
     step1: '1. Find the tag', writePower: 'Write power', probe: 'Find tags', probeHint: 'Put only the tag you want to write near the antenna. If several show up, pick one.',
-    step2: '2. Write', memory: 'Memory', wordPtr: 'Start word', newData: 'New data (hex)', password: 'Access password', autoInc: 'Auto +1 after success (batch)', write: 'Write',
+    step2: '2. Write', memory: 'Memory', wordPtr: 'Start word', newData: 'New data', format: 'Format', fmtText: 'Text (e.g. U704-RSB-2R-110)', chars: 'chars', long96: 'over 12 chars = 128 bit: some tags only take 96 bit (12 chars)', badText: 'Text: English letters, digits and symbols only', esp32Text: 'ESP32 types text',  password: 'Access password', autoInc: 'Auto +1 after success (batch; text: last number +1)', write: 'Write',
     history: 'History', from: 'From', to: 'To', result: 'Result', antSettings: 'Antenna settings', enabled: 'On', power: 'Power (dBm)', applied: 'Reader now', setAll: 'Set all', apply: 'Apply', save: 'Save',
     antNote: 'Saved on the Pi (rfid-config.json) - survives refresh and reboot. "Reader now" = power the reader confirmed during the last scan. Positions/angles are for the 3D view: X = left/right, Y = real mounting height (floor to antenna centre), used for upper/lower level, Z = along the passage. Yaw (top view): 0 = facing +Z along the passage, 90 = facing right (+X), -90 = facing left. Tilt: + up, - down. Beam = antenna beam width (patch ~60-70).', yaw: 'Yaw °', tilt: 'Tilt °', beam: 'Beam °', showBeam: 'Beams', dirAB: 'Gate 1 → 2', dirBA: 'Gate 2 → 1', dirName: 'Gate 1 → 2 means', dirIn: 'IN', dirOut: 'OUT', dirNone: '-', levelSplit: 'Level split', showLevel: 'Levels', lvUp: 'Upper', lvDown: 'Lower', lvUnsure: 'Unsure', height: 'Height',
     scanning: 'Scanning', stopped: 'Stopped', detected: 'Tag detected', idle: 'No tag', tags: 'tags', pickTag: 'Pick a target tag first', working: 'Working...', saved: 'Saved' },
@@ -274,7 +278,7 @@ const T = {
     near: 'ใกล้', far: 'ไกล', hint3d: 'ลาก = หมุน · คลิกขวาลาก / Shift = เลื่อน · ล้อเมาส์ / 2 นิ้ว = ซูม · ดับเบิลคลิก = รีเซ็ต', vTop: 'บน', vFront: 'หน้า', vSide: 'ข้าง', nearest: 'ใกล้สุดก่อน', window: 'ช่วงเวลา', noTags3d: 'ยังไม่มีแท็ก - กดเริ่ม',
     note3d: 'ตำแหน่งเป็นค่าประมาณจาก RSSI ของแต่ละเสา (แรง = ใกล้) ตั้งตำแหน่งเสาได้ที่แท็บ "เสา"',
     step1: '1. หาแท็ก', writePower: 'กำลังเขียน', probe: 'ค้นหาแท็ก', probeHint: 'วางเฉพาะแท็กที่จะเขียนไว้ใกล้เสา ถ้าเจอหลายอันให้เลือกเป้าหมาย',
-    step2: '2. เขียน', memory: 'หน่วยความจำ', wordPtr: 'เริ่มที่ word', newData: 'ข้อมูลใหม่ (hex)', password: 'รหัสผ่าน (Access)', autoInc: '+1 อัตโนมัติหลังเขียนสำเร็จ (เขียนทีละหลายอัน)', write: 'เขียน',
+    step2: '2. เขียน', memory: 'หน่วยความจำ', wordPtr: 'เริ่มที่ word', newData: 'ข้อมูลใหม่', format: 'รูปแบบ', fmtText: 'ข้อความ (เช่น U704-RSB-2R-110)', chars: 'ตัวอักษร', long96: 'เกิน 12 ตัว = 128 bit แท็กบางรุ่นรับได้แค่ 96 bit (12 ตัว)', badText: 'ข้อความใช้ได้เฉพาะภาษาอังกฤษ ตัวเลข และสัญลักษณ์', esp32Text: 'ESP32 พิมพ์เป็นข้อความ',  password: 'รหัสผ่าน (Access)', autoInc: '+1 อัตโนมัติหลังเขียนสำเร็จ (โหมดข้อความ: เลขท้าย +1 เช่น 110 → 111)', write: 'เขียน',
     history: 'ประวัติ', from: 'จาก', to: 'เป็น', result: 'ผล', antSettings: 'ตั้งค่าเสา', enabled: 'เปิด', power: 'กำลัง (dBm)', applied: 'ที่ Reader ใช้จริง', setAll: 'ตั้งทุกเสา', apply: 'ใช้', save: 'บันทึก',
     antNote: 'บันทึกไว้บน Pi (rfid-config.json) รีเฟรชหน้า/รีบูตค่ายังอยู่ "ที่ Reader ใช้จริง" = ค่าที่ Reader ตอบรับตอนสแกนล่าสุด ตำแหน่ง/มุมใช้กับหน้า 3D: X = ซ้าย/ขวา, Y = ความสูงจริงของเสา (พื้นถึงกลางเสา) ใช้แยกชั้นบน/ล่าง, Z = ตามทางเดิน. Yaw (มองจากบน): 0 = หันตามทางเดิน (+Z), 90 = หันขวา (+X), -90 = หันซ้าย. Tilt: + เงย, - ก้ม. Beam = ความกว้างลำคลื่นเสา (patch ประมาณ 60-70)', yaw: 'หัน °', tilt: 'ก้มเงย °', beam: 'ลำคลื่น °', showBeam: 'ลำคลื่น', dirAB: 'ประตู 1 → 2', dirBA: 'ประตู 2 → 1', dirName: 'ประตู 1 → 2 คือ', dirIn: 'เข้า', dirOut: 'ออก', dirNone: '-', levelSplit: 'แบ่งชั้นที่', showLevel: 'แสดงชั้น', lvUp: 'ชั้นบน', lvDown: 'ชั้นล่าง', lvUnsure: 'ไม่แน่ใจ', height: 'สูง',
     scanning: 'กำลังสแกน', stopped: 'หยุด', detected: 'เจอแท็ก', idle: 'ไม่มีแท็ก', tags: 'แท็ก', pickTag: 'เลือกแท็กเป้าหมายก่อน', working: 'กำลังทำงาน...', saved: 'บันทึกแล้ว' },
@@ -283,7 +287,7 @@ const T = {
     near: '近', far: '远', hint3d: '拖动 = 旋转 · 右键/Shift 拖动 = 平移 · 滚轮/双指 = 缩放 · 双击 = 复位', vTop: '俯视', vFront: '正视', vSide: '侧视', nearest: '最近优先', window: '时间窗', noTags3d: '无标签 - 请开始扫描',
     note3d: '位置根据各天线 RSSI 估算 (越强越近)。天线位置在"天线"页设置。',
     step1: '1. 查找标签', writePower: '写入功率', probe: '查找标签', probeHint: '只把要写的标签放在天线附近。如果有多个, 请选择目标。',
-    step2: '2. 写入', memory: '存储区', wordPtr: '起始字', newData: '新数据 (hex)', password: '访问密码', autoInc: '成功后自动 +1 (批量)', write: '写入',
+    step2: '2. 写入', memory: '存储区', wordPtr: '起始字', newData: '新数据', format: '格式', fmtText: '文本 (例如 U704-RSB-2R-110)', chars: '字符', long96: '超过 12 个字符 = 128 bit, 部分标签只支持 96 bit (12 字符)', badText: '文本仅限英文字母、数字和符号', esp32Text: 'ESP32 输出文本',  password: '访问密码', autoInc: '成功后自动 +1 (批量)', write: '写入',
     history: '历史', from: '原', to: '新', result: '结果', antSettings: '天线设置', enabled: '启用', power: '功率 (dBm)', applied: '读写器当前', setAll: '全部设为', apply: '应用', save: '保存',
     antNote: '保存在 Pi 上 (rfid-config.json), 刷新/重启后保留。"读写器当前" = 上次扫描时读写器确认的功率。位置/角度用于 3D 页: X = 左右, Y = 高度, Z = 通道方向。Yaw (俯视): 0 = 朝 +Z, 90 = 朝右, -90 = 朝左。Tilt: + 上仰, - 下俯。Beam = 波束宽度 (平板天线约 60-70)。', yaw: '水平角 °', tilt: '俯仰 °', beam: '波束 °', showBeam: '波束', dirAB: '门 1 → 2', dirBA: '门 2 → 1', dirName: '门 1 → 2 表示', dirIn: '进', dirOut: '出', dirNone: '-', levelSplit: '分层高度', showLevel: '显示层', lvUp: '上层', lvDown: '下层', lvUnsure: '不确定', height: '高度',
     scanning: '扫描中', stopped: '已停止', detected: '检测到标签', idle: '无标签', tags: '标签', pickTag: '请先选择目标标签', working: '处理中...', saved: '已保存' },
@@ -390,7 +394,7 @@ async function loadLog() {
     for (const r of rows) { const g = groups[groups.length - 1]; if (g && g.epc === r.epc) g.rows.push(r); else groups.push({ epc: r.epc, rows: [r] }); }
     $('log-info').textContent = `${groups.length} EPC · ${rows.length} rows`;
     $('log-body').innerHTML = groups.map((g, gi) => g.rows.map((r, i) => `<tr class="${gi % 2 ? 'grp-alt' : ''} ${i === 0 ? 'grp-start' : ''}">
-      ${i === 0 ? `<td class="mono grp-epc" rowspan="${g.rows.length}">${esc(g.epc)}${g.rows.length > 1 ? `<div class="muted">${g.rows.length} ${t('ant')}</div>` : ''}</td>` : ''}
+      ${i === 0 ? `<td class="mono grp-epc" rowspan="${g.rows.length}">${epcHtml(g.epc, g.rows[0].text)}${g.rows.length > 1 ? `<div class="muted">${g.rows.length} ${t('ant')}</div>` : ''}</td>` : ''}
       <td><span class="tag-a" style="background:${ANT_HEX[r.antenna - 1] || '#888'}">${r.antenna}</span></td><td>${r.rssi}</td><td>${r.rssi_max ?? ''}</td><td>${r.count}</td><td class="muted">${esc(r.timestamp)}</td></tr>`).join('')).join('')
       || `<tr><td colspan="6" class="muted">${t('noData')}</td></tr>`;
   } catch (e) { $('log-info').textContent = e.message; }
@@ -399,12 +403,16 @@ $('btn-refresh').onclick = loadLog;
 $('log-antenna').onchange = loadLog;
 $('log-source').onchange = loadLog;
 $('btn-clear').onclick = async () => { await api($('log-source').value === 'buffer' ? '/api/buffer-clear' : '/api/status-clear', {}); loadLog(); };
+$('esp32-text').onchange = async () => {
+  try { const r = await api('/api/config', { esp32_text: $('esp32-text').checked }); if (r.config) config = r.config; } catch (e) { alert(e.message); }
+};
 $('btn-csv').onclick = () => { location.href = '/api/export.csv?source=' + $('log-source').value; };
 setInterval(() => { if (tab === 'scan' && state && state.scanning) loadLog(); }, 1000);
 
 // ---------- antenna config ----------
 async function loadConfig() {
   try { config = await api('/api/config'); } catch (e) { msg($('ant-msg'), e.message, 'bad'); return; }
+  if (config.esp32_text !== undefined) $('esp32-text').checked = config.esp32_text;
   $('w-power').value = config.write_power;
   renderAntRows(); renderAntCards();
 }
@@ -465,13 +473,45 @@ $('btn-net-save').onclick = async () => {
 
 // ---------- write ----------
 let target = '';
+// hex <-> text (same rule as the Pi: printable ASCII, trailing 00 dropped)
+function hexToText(hex) {
+  if (!hex || hex.length % 2) return '';
+  let s = '';
+  for (let i = 0; i < hex.length; i += 2) s += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
+  s = s.replace(/[\0 ]+$/, '');
+  return s.length >= 2 && /^[\x20-\x7e]+$/.test(s) ? s : '';
+}
+function textToHex(text) {
+  let h = '';
+  for (const ch of text) h += ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0');
+  while (h.length % 4) h += '0';   // pad to whole 16-bit words with 00
+  return h;
+}
+// label for an EPC: text (bold) + hex underneath when the tag holds text
+function epcHtml(epc, text) {
+  text = text || hexToText(epc);
+  return text ? `<b>${esc(text)}</b><div class="muted" style="font-size:11px">${esc(epc)}</div>` : esc(epc);
+}
+function fmt() { return $('w-fmt').value; }
+$('w-fmt').value = store.get('rfid-w-fmt', 'text');
+$('w-fmt').onchange = () => {
+  // convert what is typed to the other format
+  const v = $('w-data').value.trim();
+  if (v) $('w-data').value = fmt() === 'hex' ? textToHex(v) : (hexToText(cleanHex(v)) || '');
+  store.set('rfid-w-fmt', fmt()); updateLen();
+};
+function fillFromTarget() {
+  if ($('w-data').value || $('w-mem').value !== 'epc' || !target) return;
+  $('w-data').value = fmt() === 'text' ? hexToText(target) : target;
+  updateLen();
+}
 function renderSeen(list) {
   if (!list.length) { $('w-seen').innerHTML = `<span class="muted">${t('idle')}</span>`; target = ''; return; }
   if (!list.some((s) => s.epc === target)) target = list[0].epc;
   $('w-seen').innerHTML = list.map((s, i) => `<label><input type="radio" name="w-target" value="${esc(s.epc)}" ${s.epc === target ? 'checked' : ''}>
-    <span class="mono" style="flex:1">${esc(s.epc)}</span><span class="muted">RSSI ${s.rssi}${i === 0 ? ' · ' + t('near') : ''}</span></label>`).join('');
-  document.querySelectorAll('[name=w-target]').forEach((r) => r.onchange = () => { target = r.value; if (!$('w-data').value) $('w-data').value = target; updateLen(); });
-  if (!$('w-data').value && $('w-mem').value === 'epc') { $('w-data').value = target; updateLen(); }
+    <span class="mono" style="flex:1">${epcHtml(s.epc, s.text)}</span><span class="muted">RSSI ${s.rssi}${i === 0 ? ' · ' + t('near') : ''}</span></label>`).join('');
+  document.querySelectorAll('[name=w-target]').forEach((r) => r.onchange = () => { target = r.value; fillFromTarget(); });
+  fillFromTarget();
 }
 async function savePower() {
   const p = Number($('w-power').value);
@@ -488,20 +528,44 @@ $('btn-probe').onclick = async () => {
   b.disabled = false;
 };
 function cleanHex(s) { return s.replace(/[\s:-]/g, '').toUpperCase(); }
+// returns {hex, error}
+function dataHex() {
+  const v = $('w-data').value;
+  if (fmt() === 'text') {
+    const text = v.trim();
+    if (!text) return { hex: '' };
+    if (!/^[\x20-\x7e]+$/.test(text)) return { hex: '', error: t('badText') };
+    return { hex: textToHex(text) };
+  }
+  const h = cleanHex(v);
+  if (h && (!/^[0-9A-F]+$/.test(h) || h.length % 4)) return { hex: h, error: 'Hex, multiple of 4 digits (e.g. 24 digits = 96 bit)' };
+  return { hex: h };
+}
 function updateLen() {
-  const h = cleanHex($('w-data').value);
-  const okHex = /^[0-9A-F]*$/.test(h);
-  $('w-len').textContent = h ? `${h.length * 4} bit${okHex && h.length % 4 === 0 ? '' : ' ⚠'}` : '';
+  const d = dataHex();
+  const text = fmt() === 'text' ? $('w-data').value.trim() : '';
+  let info = d.hex ? `${text ? text.length + ' ' + t('chars') + ' · ' : ''}${d.hex.length * 4} bit` : '';
+  if (d.error) info += ' ⚠';
+  $('w-len').textContent = info;
+  $('w-hexprev').textContent = d.error ? d.error : fmt() === 'text' && d.hex ? 'HEX: ' + d.hex + (d.hex.length > 24 && $('w-mem').value === 'epc' ? '  ⚠ ' + t('long96') : '') : '';
 }
 $('w-data').oninput = updateLen;
-$('w-mem').onchange = () => { $('w-ptr-wrap').hidden = $('w-mem').value !== 'user'; };
+$('w-mem').onchange = () => { $('w-ptr-wrap').hidden = $('w-mem').value !== 'user'; updateLen(); };
 function incHex(h) {
   const n = BigInt('0x' + h) + 1n;
   return n.toString(16).toUpperCase().padStart(h.length, '0').slice(-h.length);
 }
+// "U704-RSB-2R-110" -> "U704-RSB-2R-111" (last number +1, same width)
+function incText(text) {
+  const m = text.match(/^(.*?)(\d+)(\D*)$/);
+  if (!m) return text;
+  const next = String(Number(m[2]) + 1).padStart(m[2].length, '0');
+  return m[1] + next + m[3];
+}
 $('btn-write').onclick = async () => {
-  const data = cleanHex($('w-data').value);
-  if (!/^[0-9A-F]+$/.test(data) || data.length % 4) return msg($('w-msg'), 'Hex, multiple of 4 digits (e.g. 24 digits = 96 bit)', 'bad');
+  const d = dataHex();
+  if (d.error || !d.hex) return msg($('w-msg'), d.error || 'Hex, multiple of 4 digits (e.g. 24 digits = 96 bit)', 'bad');
+  const data = d.hex;
   const pwd = cleanHex($('w-pwd').value || '00000000');
   if (!/^[0-9A-F]{8}$/.test(pwd)) return msg($('w-msg'), 'Password = 8 hex digits', 'bad');
   const b = $('btn-write'); b.disabled = true; msg($('w-msg'), t('working'));
@@ -511,10 +575,10 @@ $('btn-write').onclick = async () => {
     const r = await api('/api/tag/write', { antenna: ant, power, target, mem: $('w-mem').value, word_ptr: Number($('w-ptr').value) || 0, data, password: pwd });
     msg($('w-msg'), r.message, r.ok ? 'ok' : 'bad');
     if (r.seen && r.seen.length && !r.ok) renderSeen(r.seen);
-    $('w-hist').insertAdjacentHTML('afterbegin', `<tr><td>${new Date().toLocaleTimeString()}</td><td>${ant}</td><td class="mono">${esc(target || '-')}</td><td class="mono">${esc(data)}</td><td>${r.ok ? '✓' : '✗ ' + esc(r.message)}</td></tr>`);
+    $('w-hist').insertAdjacentHTML('afterbegin', `<tr><td>${new Date().toLocaleTimeString()}</td><td>${ant}</td><td class="mono">${target ? epcHtml(target) : '-'}</td><td class="mono">${epcHtml(data)}</td><td>${r.ok ? '✓' : '✗ ' + esc(r.message)}</td></tr>`);
     if (r.ok) {
       if ($('w-mem').value === 'epc') { target = data; $('w-seen').innerHTML = ''; }
-      if ($('w-inc').checked) { $('w-data').value = incHex(data); target = ''; updateLen(); }
+      if ($('w-inc').checked) { $('w-data').value = fmt() === 'text' ? incText($('w-data').value.trim()) : incHex(data); target = ''; updateLen(); }
     }
   } catch (e) { msg($('w-msg'), e.message, 'bad'); }
   b.disabled = false;
@@ -798,8 +862,8 @@ function draw() {
     shown.set(tag.epc, cur);
     const dir = passDirection(tag);
     const lv = levelOf(cur.y);
-    nowList.push({ epc: tag.epc, best: e.best, ant: tag.ant, dir, y: cur.y, lv });
-    items.push({ type: 'tag', pos: cur, epc: tag.epc, best: e.best, dir, lv, p: P(cur) });
+    nowList.push({ epc: tag.epc, text: tag.text, best: e.best, ant: tag.ant, dir, y: cur.y, lv });
+    items.push({ type: 'tag', pos: cur, epc: tag.epc, text: tag.text, best: e.best, dir, lv, p: P(cur) });
   }
   ants.forEach((a, i) => items.push({ type: 'ant', i, pos: a, p: P(a) }));
   items.sort((a, b) => b.p.d - a.p.d);
@@ -834,7 +898,7 @@ function draw() {
         ctx.beginPath(); ctx.moveTo(shadow.x, shadow.y); ctx.lineTo(it.p.x, it.p.y + r); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
       }
       let lx = it.p.x + r + 3;
-      if ($('show-epc').checked) { ctx.fillStyle = textC; ctx.font = '11px ui-monospace, monospace'; const txt = '…' + it.epc.slice(-6); ctx.fillText(txt, lx, it.p.y + 4); lx += ctx.measureText(txt).width + 5; }
+      if ($('show-epc').checked) { ctx.fillStyle = textC; ctx.font = '11px ui-monospace, monospace'; const txt = it.text || hexToText(it.epc) || '…' + it.epc.slice(-6); ctx.fillText(txt, lx, it.p.y + 4); lx += ctx.measureText(txt).width + 5; }
       if ($('show-level').checked) {
         const txt = levelText(it.lv) + ' ' + it.pos.y.toFixed(1) + 'm';
         ctx.font = '600 10px system-ui'; const tw = ctx.measureText(txt).width;
@@ -867,7 +931,7 @@ function renderNearList(list) {
   list.sort((a, b) => b.best.s - a.best.s);
   $('near-list').innerHTML = list.map((x) => {
     const per = x.ant.map((a, i) => a ? `<span class="tag-a" style="background:${ANT_HEX[i]}">${i + 1}</span> ${Math.round(a.avg)}` : '').filter(Boolean).join(' &nbsp;');
-    return `<div class="near-item"><span class="mono">${esc(x.epc)}</span><b>~${x.best.d.toFixed(1)} m</b>
+    return `<div class="near-item"><span class="mono">${epcHtml(x.epc, x.text)}</span><b>~${x.best.d.toFixed(1)} m</b>
       <span style="grid-column:1/-1;font-size:12px"><span class="tag-a" style="width:auto;padding:0 6px;background:${LEVEL_COLOR[x.lv]}">${esc(levelText(x.lv))}</span> <span class="muted">${t('height')} ~${x.y.toFixed(2)} m</span></span>
       <span class="muted" style="grid-column:1/-1">${per}${x.dir ? ' &nbsp;<b>' + esc(dirLabel(x.dir)) + '</b>' : ''}</span>
       <span class="bar"><i style="width:${Math.round(x.best.s * 100)}%;background:${nearColor(x.best.s)}"></i></span></div>`;

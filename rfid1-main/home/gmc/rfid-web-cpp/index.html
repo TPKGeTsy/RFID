@@ -110,6 +110,7 @@
     <button data-tab="write" data-t="tabWrite">Write Tag</button>
     <button data-tab="antenna" data-t="tabAntenna">Antennas</button>
     <button data-tab="network" data-t="tabNetwork">Network</button>
+    <button data-tab="verify" data-t="tabVerify">Verify</button>
     <button data-tab="esp32" data-t="tabEsp32">ESP32 update</button>
   </nav>
 </header>
@@ -281,6 +282,38 @@
     </div>
   </section>
 
+  <!-- VERIFY -->
+  <section class="tab" id="tab-verify" hidden>
+    <div class="card">
+      <h2 data-t="vTitle">Verify tags against a list</h2>
+      <div class="grid2">
+        <div style="display:grid;gap:6px;font-size:13px;font-weight:600"><span data-t="bPaste">Paste a column from Excel</span>
+          <textarea id="v-input" rows="4" class="mono" spellcheck="false" placeholder="U704-RSB-2R-110&#10;U704-RSB-2R-111" style="width:100%;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px"></textarea>
+          <span class="row" style="font-weight:400;gap:14px"><input type="file" id="v-file" accept=".csv,.txt"> <label class="row"><span data-t="bCol">Column</span> <select id="v-col"><option value="0">1</option></select></label> <label class="row"><input type="checkbox" id="v-header"> <span data-t="bHeader">First row is a header</span></label></span></div>
+        <div style="display:grid;gap:10px;align-content:start">
+          <label class="row"><span data-t="vExpected">Tags needed per value</span> <input type="number" id="v-expected" min="1" max="20" value="2"></label>
+          <span class="muted" data-t="vHint">Matching ignores "-", spaces and upper/lower case. Start scanning and pass the baskets through the gate.</span>
+          <div class="row"><button id="v-load" class="btn blue" data-t="bLoad">Load list</button><button id="v-csv" class="btn" data-t="bCsv">Download result</button></div>
+        </div>
+      </div>
+    </div>
+    <div class="card" id="v-panel" hidden>
+      <div class="row">
+        <button id="v-start" class="btn primary" data-t="vStart">Start checking</button>
+        <button id="v-stop" class="btn danger" data-t="stop">Stop</button>
+        <button id="v-reset" class="btn" data-t="vReset">Clear results</button>
+        <span class="spacer"></span>
+        <label class="row muted"><input type="checkbox" id="v-sound" checked> <span data-t="bSound">Beep</span></label>
+        <span class="muted" id="v-time"></span>
+      </div>
+      <div id="v-tiles" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0"></div>
+      <div class="tablewrap" style="max-height:55vh"><table>
+        <thead><tr><th>#</th><th data-t="bValue">Value</th><th data-t="vNeed">Need</th><th data-t="vFound">Found</th><th data-t="vStatus">Status</th><th>EPC</th></tr></thead>
+        <tbody id="v-list"></tbody>
+      </table></div>
+    </div>
+  </section>
+
   <!-- ESP32 FIRMWARE -->
   <section class="tab" id="tab-esp32" hidden>
     <div class="card">
@@ -320,7 +353,7 @@ const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ==
 
 // ---------- i18n ----------
 const T = {
-  en: { reader: 'Reader', start: 'Start', stop: 'Stop', modeNormal: 'Normal', modeBuffer: 'Buffer (fast)', tabScan: 'Scan', tab3d: '3D Position', tabWrite: 'Write Tag', tabAntenna: 'Antennas', tabNetwork: 'Network', tabEsp32: 'ESP32 update', otaTitle: 'ESP32 firmware update (over the wire, no USB)', otaHelp: 'Pick firmware.bin and press Update. Takes about 2-7 minutes. Keep the Pi and ESP32 powered. The old firmware keeps running if anything fails.', otaStart: 'Update ESP32', otaPick: 'Pick the firmware.bin file first', otaUploading: 'Uploading to the Pi...', otaSending: 'Sending to ESP32', otaDone: 'Done - ESP32 restarted with the new firmware', otaLeave: 'Updating - do not close this page or power off',
+  en: { reader: 'Reader', start: 'Start', stop: 'Stop', modeNormal: 'Normal', modeBuffer: 'Buffer (fast)', tabScan: 'Scan', tab3d: '3D Position', tabWrite: 'Write Tag', tabAntenna: 'Antennas', tabNetwork: 'Network', tabEsp32: 'ESP32 update', tabVerify: 'Verify', vTitle: 'Verify tags against a list', vExpected: 'Tags needed per value', vHint: 'Matching ignores "-", spaces and upper/lower case. Start scanning and pass the baskets through the gate.', vStart: 'Start checking', vReset: 'Clear results', vNeed: 'Need', vFound: 'Found', vStatus: 'Status', vOk: 'Complete', vShort: 'Missing tags', vNone: 'Not found yet', vOver: 'Too many', vUnknown: 'Not in list', vAll: 'All',  otaTitle: 'ESP32 firmware update (over the wire, no USB)', otaHelp: 'Pick firmware.bin and press Update. Takes about 2-7 minutes. Keep the Pi and ESP32 powered. The old firmware keeps running if anything fails.', otaStart: 'Update ESP32', otaPick: 'Pick the firmware.bin file first', otaUploading: 'Uploading to the Pi...', otaSending: 'Sending to ESP32', otaDone: 'Done - ESP32 restarted with the new firmware', otaLeave: 'Updating - do not close this page or power off',
     allAnt: 'All antennas', gateAuto: 'CH: follow ESP32', gateAll: 'All antennas', chOff: 'other channel', chNone: 'CH: all (no ESP32)', srcNormal: 'Normal log', srcBuffer: 'Buffer log', refresh: 'Refresh', clear: 'Clear', csv: 'Export CSV', time: 'Time', ant: 'Ant', count: 'Count', noData: 'No readings yet',
     near: 'Near', far: 'Far', hint3d: 'Drag = rotate · Right-drag / Shift = pan · Wheel / pinch = zoom · Double-click = reset', vTop: 'Top', vFront: 'Front', vSide: 'Side', nearest: 'Nearest first', window: 'Window', noTags3d: 'No tags - press Start',
     note3d: 'Position is an estimate from the RSSI at each antenna (stronger = closer). Set antenna positions in the Antennas tab.',
@@ -329,7 +362,7 @@ const T = {
     history: 'History', from: 'From', to: 'To', result: 'Result', antSettings: 'Antenna settings', enabled: 'On', power: 'Power (dBm)', applied: 'Reader now', setAll: 'Set all', apply: 'Apply', save: 'Save',
     antNote: 'Saved on the Pi (rfid-config.json) - survives refresh and reboot. "Reader now" = power the reader confirmed during the last scan. Positions/angles are for the 3D view: X = left/right, Y = real mounting height (floor to antenna centre), used for upper/lower level, Z = along the passage. Yaw (top view): 0 = facing +Z along the passage, 90 = facing right (+X), -90 = facing left. Tilt: + up, - down. Beam = antenna beam width (patch ~60-70).', yaw: 'Yaw °', tilt: 'Tilt °', beam: 'Beam °', showBeam: 'Beams', dirAB: 'Gate 1 → 2', dirBA: 'Gate 2 → 1', dirName: 'Gate 1 → 2 means', dirIn: 'IN', dirOut: 'OUT', dirNone: '-', levelSplit: 'Level split', showLevel: 'Levels', lvUp: 'Upper', lvDown: 'Lower', lvUnsure: 'Unsure', height: 'Height',
     scanning: 'Scanning', stopped: 'Stopped', detected: 'Tag detected', idle: 'No tag', tags: 'tags', pickTag: 'Pick a target tag first', working: 'Working...', saved: 'Saved' },
-  th: { reader: 'Reader', start: 'เริ่ม', stop: 'หยุด', modeNormal: 'ปกติ', modeBuffer: 'Buffer (เร็ว)', tabScan: 'สแกน', tab3d: 'ตำแหน่ง 3D', tabWrite: 'เขียนแท็ก', tabAntenna: 'เสา', tabNetwork: 'เครือข่าย', tabEsp32: 'อัปเดต ESP32', otaTitle: 'อัปเดตเฟิร์มแวร์ ESP32 (ผ่านสาย ไม่ต้องเสียบ USB)', otaHelp: 'เลือกไฟล์ firmware.bin แล้วกดอัปเดต ใช้เวลาประมาณ 2-7 นาที ห้ามปิดไฟ Pi/ESP32 ระหว่างอัปเดต ถ้าล้มเหลว ESP32 จะใช้เวอร์ชันเดิมต่อ', otaStart: 'อัปเดต ESP32', otaPick: 'เลือกไฟล์ firmware.bin ก่อน', otaUploading: 'กำลังอัปโหลดไฟล์ขึ้น Pi...', otaSending: 'กำลังส่งเข้า ESP32', otaDone: 'สำเร็จ - ESP32 รีสตาร์ทด้วยเวอร์ชันใหม่แล้ว', otaLeave: 'กำลังอัปเดต - ห้ามปิดไฟ',
+  th: { reader: 'Reader', start: 'เริ่ม', stop: 'หยุด', modeNormal: 'ปกติ', modeBuffer: 'Buffer (เร็ว)', tabScan: 'สแกน', tab3d: 'ตำแหน่ง 3D', tabWrite: 'เขียนแท็ก', tabAntenna: 'เสา', tabNetwork: 'เครือข่าย', tabEsp32: 'อัปเดต ESP32', tabVerify: 'ตรวจสอบ', vTitle: 'ตรวจสอบแท็กเทียบกับรายการ', vExpected: 'ต้องมีกี่แท็กต่อค่า', vHint: 'เทียบแบบไม่สนขีด "-" ช่องว่าง และตัวเล็ก/ใหญ่ กดเริ่มตรวจแล้วให้ตะกร้าวิ่งผ่านเกต', vStart: 'เริ่มตรวจ', vReset: 'ล้างผล', vNeed: 'ต้องมี', vFound: 'เจอ', vStatus: 'สถานะ', vOk: 'ครบ', vShort: 'ขาด', vNone: 'ยังไม่เจอ', vOver: 'เกิน', vUnknown: 'ไม่อยู่ในรายการ', vAll: 'ทั้งหมด',  otaTitle: 'อัปเดตเฟิร์มแวร์ ESP32 (ผ่านสาย ไม่ต้องเสียบ USB)', otaHelp: 'เลือกไฟล์ firmware.bin แล้วกดอัปเดต ใช้เวลาประมาณ 2-7 นาที ห้ามปิดไฟ Pi/ESP32 ระหว่างอัปเดต ถ้าล้มเหลว ESP32 จะใช้เวอร์ชันเดิมต่อ', otaStart: 'อัปเดต ESP32', otaPick: 'เลือกไฟล์ firmware.bin ก่อน', otaUploading: 'กำลังอัปโหลดไฟล์ขึ้น Pi...', otaSending: 'กำลังส่งเข้า ESP32', otaDone: 'สำเร็จ - ESP32 รีสตาร์ทด้วยเวอร์ชันใหม่แล้ว', otaLeave: 'กำลังอัปเดต - ห้ามปิดไฟ',
     allAnt: 'ทุกเสา', gateAuto: 'CH: ตาม ESP32', gateAll: 'ทุกเสา', chOff: 'ไม่ได้อยู่ CH นี้', chNone: 'CH: ทุกเสา (ไม่มี ESP32)', srcNormal: 'Log ปกติ', srcBuffer: 'Log Buffer', refresh: 'รีเฟรช', clear: 'ล้าง', csv: 'ดาวน์โหลด CSV', time: 'เวลา', ant: 'เสา', count: 'จำนวน', noData: 'ยังไม่มีข้อมูล',
     near: 'ใกล้', far: 'ไกล', hint3d: 'ลาก = หมุน · คลิกขวาลาก / Shift = เลื่อน · ล้อเมาส์ / 2 นิ้ว = ซูม · ดับเบิลคลิก = รีเซ็ต', vTop: 'บน', vFront: 'หน้า', vSide: 'ข้าง', nearest: 'ใกล้สุดก่อน', window: 'ช่วงเวลา', noTags3d: 'ยังไม่มีแท็ก - กดเริ่ม',
     note3d: 'ตำแหน่งเป็นค่าประมาณจาก RSSI ของแต่ละเสา (แรง = ใกล้) ตั้งตำแหน่งเสาได้ที่แท็บ "เสา"',
@@ -384,6 +417,7 @@ document.querySelectorAll('nav button').forEach((b) => b.onclick = () => {
   if (tab === 'antenna') loadConfig();
   if (tab === 'network') loadNetwork();
   if (tab === 'esp32') pollOta();
+  if (tab === 'verify') vRender();
   if (tab === '3d') resizeScene();
 });
 
@@ -535,7 +569,7 @@ function hexToText(hex) {
   if (!hex || hex.length % 2) return '';
   let s = '';
   for (let i = 0; i < hex.length; i += 2) s += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
-  s = s.replace(/[\0 ]+$/, '');
+  s = s.replace(/[\x00-\x1f ]+$/, '');  // padding, spaces, copy-number byte
   return s.length >= 2 && /^[\x20-\x7e]+$/.test(s) ? s : '';
 }
 function textToHex(text) {
@@ -1054,12 +1088,23 @@ $('b-nodash').onchange = () => { B.noDash = $('b-nodash').checked; bSave(); bRen
 $('b-clear').onclick = () => { if (!B.list.length || confirm(t('bConfirmClear'))) { bStop(); B.list = []; B.idx = 0; bSave(); bRender(); msg($('b-msg'), ''); } };
 $('b-csv').onclick = () => {
   const lines = ['value,written_as,tag_no,old_epc,new_epc,time'];
-  B.list.forEach((x) => x.w.forEach((w, i) => lines.push(`"${x.v}","${bText(x.v)}",${i + 1},${w.old},${textToHex(bText(x.v))},${w.at}`)));
+  B.list.forEach((x) => x.w.forEach((w, i) => lines.push(`"${x.v}","${bText(x.v)}",${i + 1},${w.old},${w.hex || textToHex(bText(x.v))},${w.at}`)));
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }));
   a.download = 'rfid-batch-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.csv';
   a.click();
 };
+// same label, different EPC per tag: when the text has an odd number of
+// characters the padding byte is free, so put the copy number (01, 02...)
+// there. Displays the same, but each physical tag can be counted.
+function bHex(v, copyNo) {
+  const text = bText(v);
+  let h = '';
+  for (const ch of text) h += ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0');
+  if (h.length % 4) h += Math.min(31, copyNo).toString(16).toUpperCase().padStart(2, '0');
+  return h;
+}
+function normLabel(v) { return String(v || '').toUpperCase().replace(/[-\s]/g, ''); }
 function bNextIdx(from) { for (let i = from; i < B.list.length; i++) if (B.list[i].w.length < B.copies) return i; return -1; }
 function bRender() {
   $('b-panel').hidden = !B.list.length;
@@ -1118,20 +1163,20 @@ async function bLoop() {
     const cur = B.list[B.idx];
     if (!cur) { B.running = false; break; }
     // all values (as hex) that the list writes: tags holding one of them are "already done", never overwritten
-    const listHex = new Set(B.list.map((x) => textToHex(bText(x.v))));
+    const listNorm = new Set(B.list.map((x) => normLabel(x.v)));
     let seen = [];
     try {
       const r = await api('/api/tag/probe', { antenna: Number($('w-ant').value), power: Number($('w-power').value), rounds: 2 });
       seen = r.seen || [];
     } catch (e) { msg($('b-msg'), e.message, 'bad'); await sleep(1000); continue; }
     if (!B.running) break;
-    const blanks = seen.filter((s) => !listHex.has(s.epc));
+    const blanks = seen.filter((s) => !listNorm.has(normLabel(s.text || hexToText(s.epc))));
     const need = B.copies - cur.w.length;
     if (waitingForRemoval) {
       // previous value finished: wait until its tags leave the antenna before using new blanks for the next value,
       // so a pair never gets split across two values by accident
-      const prevHex = B.idx > 0 ? textToHex(bText(B.list[B.idx - 1].v)) : '';
-      if (seen.some((s) => s.epc === prevHex)) { msg($('b-msg'), t('bRemove'), 'ok'); await sleep(250); continue; }
+      const prevNorm = B.idx > 0 ? normLabel(B.list[B.idx - 1].v) : '';
+      if (seen.some((s) => normLabel(s.text || hexToText(s.epc)) === prevNorm)) { msg($('b-msg'), t('bRemove'), 'ok'); await sleep(250); continue; }
       waitingForRemoval = false;
     }
     if (!blanks.length) { msg($('b-msg'), `${t('bWaiting')} (${t('bPlace')} ${need})`); await sleep(200); continue; }
@@ -1139,15 +1184,15 @@ async function bLoop() {
       msg($('b-msg'), `⚠ ${t('bTooMany')} (${blanks.length}) - ${t('bOnly')} ${need}`, 'bad');
       beep(300, 150); await sleep(800); continue;
     }
-    const hex = textToHex(bText(cur.v));
     for (const tag of blanks) {
       if (!B.running) break;
       let r;
       try {
-        r = await api('/api/tag/write', { antenna: Number($('w-ant').value), power: Number($('w-power').value), target: tag.epc, mem: 'epc', data: hex, password: '00000000', rounds: 1 });
+        r = await api('/api/tag/write', { antenna: Number($('w-ant').value), power: Number($('w-power').value), target: tag.epc, mem: 'epc', data: bHex(cur.v, cur.w.length + 1), password: '00000000', rounds: 1 });
       } catch (e) { r = { ok: false, message: e.message }; }
       if (r.ok) {
-        cur.w.push({ old: tag.epc, at: new Date().toLocaleString('sv-SE') });
+        const hex = bHex(cur.v, cur.w.length + 1);
+        cur.w.push({ old: tag.epc, hex, at: new Date().toLocaleString('sv-SE') });
         B.times.push(Date.now());
         bSave();
         beep(1400, 70);
@@ -1171,6 +1216,102 @@ async function bLoop() {
 }
 bLoadState();
 bRender();
+
+// ---------- verify against a list ----------
+const V = { list: [], expected: 2, filter: 'all', data: { tags: [] }, prev: {}, seenUnknown: new Set() };
+try { const d = JSON.parse(localStorage.getItem('rfid-verify') || 'null'); if (d && Array.isArray(d.list)) Object.assign(V, { list: d.list, expected: d.expected || 2 }); } catch {}
+function vSave() { try { localStorage.setItem('rfid-verify', JSON.stringify({ list: V.list, expected: V.expected })); } catch {} }
+function vColumns() {
+  const rows = bRows($('v-input').value);
+  const n = Math.max(1, ...rows.map((r) => r.length));
+  $('v-col').innerHTML = Array.from({ length: n }, (_, i) => `<option value="${i}">${i + 1}${rows[0] && rows[0][i] ? ' (' + esc(rows[0][i].slice(0, 16)) + ')' : ''}</option>`).join('');
+}
+$('v-input').oninput = vColumns;
+$('v-file').onchange = async () => { const f = $('v-file').files[0]; if (f) { $('v-input').value = await f.text(); vColumns(); } };
+$('v-load').onclick = () => {
+  const col = Number($('v-col').value) || 0;
+  let rows = bRows($('v-input').value);
+  if ($('v-header').checked) rows = rows.slice(1);
+  const values = [...new Set(rows.map((r) => (r[col] || '').trim()).filter((v) => v))];
+  if (!values.length) return;
+  V.list = values; V.expected = Math.max(1, Number($('v-expected').value) || 2); V.prev = {};
+  vSave(); vRender();
+};
+$('v-expected').onchange = () => { V.expected = Math.max(1, Number($('v-expected').value) || 2); vSave(); vRender(); };
+// group what the reader saw by label -> {count, epcs}
+function vCounts() {
+  const m = new Map();
+  for (const tg of V.data.tags || []) {
+    const label = tg.text || hexToText(tg.epc) || tg.epc;
+    const k = normLabel(label);
+    const e = m.get(k) || { label, count: 0, epcs: [] };
+    e.count += tg.copies; e.epcs.push(tg.epc);
+    m.set(k, e);
+  }
+  return m;
+}
+function vStatus(found) { return found === 0 ? 'none' : found < V.expected ? 'short' : found === V.expected ? 'ok' : 'over'; }
+const V_COLORS = { ok: 'var(--ok)', short: 'var(--warn)', none: 'var(--muted)', over: 'var(--bad)', unknown: '#8b5cf6' };
+const V_LABEL = { ok: 'vOk', short: 'vShort', none: 'vNone', over: 'vOver', unknown: 'vUnknown' };
+function vRows() {
+  const counts = vCounts();
+  const listKeys = new Set(V.list.map(normLabel));
+  const rows = V.list.map((v, i) => {
+    const c = counts.get(normLabel(v));
+    const found = c ? c.count : 0;
+    return { i: i + 1, v, found, st: vStatus(found), epcs: c ? c.epcs : [] };
+  });
+  const unknown = [...counts.entries()].filter(([k]) => !listKeys.has(k)).map(([, c]) => ({ i: '', v: c.label, found: c.count, st: 'unknown', epcs: c.epcs }));
+  return { rows, unknown };
+}
+function vRender() {
+  $('v-panel').hidden = !V.list.length;
+  $('v-expected').value = V.expected;
+  if (!V.list.length) return;
+  const { rows, unknown } = vRows();
+  // beeps: a value just became complete / a new tag that is not in the list
+  for (const r of rows) { if (r.st === 'ok' && V.prev[r.v] && V.prev[r.v] !== 'ok' && $('v-sound').checked) beep(1500, 80); V.prev[r.v] = r.st; }
+  for (const u of unknown) { const k = normLabel(u.v); if (!V.seenUnknown.has(k)) { V.seenUnknown.add(k); if ($('v-sound').checked) beep(350, 160); } }
+  const n = (st) => (st === 'unknown' ? unknown.length : rows.filter((r) => r.st === st).length);
+  const tiles = [['all', V.list.length], ['ok', n('ok')], ['short', n('short')], ['none', n('none')], ['over', n('over')], ['unknown', n('unknown')]];
+  $('v-tiles').innerHTML = tiles.map(([k, c]) => `<button class="btn" data-vf="${k}" style="text-align:left;padding:10px 12px;border-width:2px;border-color:${V.filter === k ? 'var(--accent)' : 'var(--line)'}">
+    <div class="muted" style="font-size:12px">${t(k === 'all' ? 'vAll' : V_LABEL[k])}</div><div style="font-size:26px;font-weight:800;color:${k === 'all' ? 'inherit' : V_COLORS[k]}">${c}</div></button>`).join('');
+  document.querySelectorAll('[data-vf]').forEach((b) => b.onclick = () => { V.filter = b.dataset.vf; vRender(); });
+  let show = V.filter === 'all' ? rows.concat(unknown) : V.filter === 'unknown' ? unknown : rows.filter((r) => r.st === V.filter);
+  $('v-list').innerHTML = show.slice(0, 1000).map((r) => `<tr>
+    <td>${r.i}</td><td class="mono"><b>${esc(r.v)}</b></td><td>${r.st === 'unknown' ? '-' : V.expected}</td>
+    <td style="font-weight:700">${r.found}</td>
+    <td><span class="tag-a" style="width:auto;padding:0 8px;background:${V_COLORS[r.st]}">${t(V_LABEL[r.st])}</span></td>
+    <td class="mono muted" style="font-size:11px">${r.epcs.map(esc).join('<br>')}</td></tr>`).join('') || `<tr><td colspan="6" class="muted">-</td></tr>`;
+  const secs = V.data.start ? Math.round((V.data.now - V.data.start) / 1000) : 0;
+  $('v-time').textContent = V.data.start ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : '';
+}
+async function vPoll() {
+  if (tab === 'verify' && V.list.length) {
+    try { V.data = await api('/api/verify'); vRender(); } catch {}
+  }
+  setTimeout(vPoll, 1000);
+}
+$('v-start').onclick = async () => {
+  try {
+    await api('/api/verify-clear', {});
+    V.prev = {}; V.seenUnknown = new Set();
+    await api('/api/scan-control', { action: 'start', mode: 'continuous' });
+  } catch (e) { alert(e.message); }
+  pollState();
+};
+$('v-stop').onclick = async () => { try { await api('/api/scan-control', { action: 'stop' }); } catch {} pollState(); };
+$('v-reset').onclick = async () => { try { await api('/api/verify-clear', {}); V.prev = {}; V.seenUnknown = new Set(); V.data = await api('/api/verify'); vRender(); } catch {} };
+$('v-csv').onclick = () => {
+  const { rows, unknown } = vRows();
+  const lines = ['value,need,found,status,epc'];
+  rows.concat(unknown).forEach((r) => lines.push(`"${r.v}",${r.st === 'unknown' ? '' : V.expected},${r.found},${t(V_LABEL[r.st])},"${r.epcs.join(' ')}"`));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }));
+  a.download = 'rfid-verify-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.csv';
+  a.click();
+};
+vPoll();
 
 // ---------- ESP32 firmware update ----------
 let otaTimer = null;

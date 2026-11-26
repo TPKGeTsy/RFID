@@ -122,6 +122,19 @@ std::vector<Reading> readings;
 std::vector<Reading> bufferReadings;
 std::map<std::string, LiveTag> liveTags;
 
+// Verify session: how many physical tags carry each EPC. Two tags written
+// with the same label have the same EPC, so they are told apart by counting
+// how often that EPC answers within ONE inventory round (max over rounds).
+struct VerifyCount {
+    int copies = 0;      // max answers of this EPC within a single round
+    int reads = 0;
+    int64_t firstMs = 0;
+    int64_t lastMs = 0;
+    int antennas = 0;    // bit mask of antennas that saw it
+};
+std::map<std::string, VerifyCount> verifyCounts;  // guarded by antennaMutex
+int64_t verifyStartMs = 0;
+
 std::mutex configMutex;
 Config config;
 
@@ -257,7 +270,9 @@ std::string epcText(const std::string& hex) {
         const int byte = std::stoi(hex.substr(i, 2), nullptr, 16);
         text.push_back(static_cast<char>(byte));
     }
-    while (!text.empty() && (text.back() == '\0' || text.back() == ' ')) text.pop_back();
+    // trailing 00 padding, spaces and a copy-number byte (0x01-0x1F, added by
+    // the batch writer so two tags with the same label still differ) are not text
+    while (!text.empty() && (static_cast<unsigned char>(text.back()) < 0x20 || text.back() == ' ')) text.pop_back();
     if (text.size() < 2) return "";
     for (const char c : text)
         if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E) return "";
@@ -1339,10 +1354,24 @@ void readerLoop() {
                 reader.setPower(power);
                 appliedPower[index] = reader.lastPowerOk() ? power : -1;
                 ++scanned;
+                std::map<std::string, int> roundCount;
                 for (const auto& hit : reader.inventory(index + 1, timeout)) {
                     // the reader reports the antenna itself; drop anything from the other channel
                     if (gate != 0 && channelOfAntenna(hit.antenna) != gate) continue;
                     recordHit(hit);
+                    ++roundCount[hit.epc];
+                }
+                if (!roundCount.empty()) {
+                    const int64_t nowMs = epochMillisNow();
+                    std::lock_guard<std::mutex> lock(antennaMutex);
+                    for (const auto& kv : roundCount) {
+                        auto& v = verifyCounts[kv.first];
+                        if (v.firstMs == 0) v.firstMs = nowMs;
+                        v.lastMs = nowMs;
+                        v.copies = std::max(v.copies, kv.second);
+                        v.reads += kv.second;
+                        v.antennas |= 1 << index;
+                    }
                 }
             }
             if (scanned == 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1680,6 +1709,25 @@ void handleClient(int client) {
             const std::string body = runTagJob(job, status);
             out = httpResponse(status == 200 ? "200 OK" : std::to_string(status) + " Error", json, body);
         }
+    } else if (m == "GET" && p == "/api/verify") {
+        std::ostringstream o;
+        std::lock_guard<std::mutex> lock(antennaMutex);
+        o << "{\"start\":" << verifyStartMs << ",\"now\":" << epochMillisNow() << ",\"tags\":[";
+        bool first = true;
+        for (const auto& kv : verifyCounts) {
+            if (!first) o << ",";
+            first = false;
+            o << "{\"epc\":\"" << kv.first << "\",\"text\":\"" << jsonEscape(epcText(kv.first)) << "\",\"copies\":" << kv.second.copies
+              << ",\"reads\":" << kv.second.reads << ",\"first\":" << kv.second.firstMs << ",\"last\":" << kv.second.lastMs
+              << ",\"antennas\":" << kv.second.antennas << "}";
+        }
+        o << "]}";
+        ok(o.str());
+    } else if (m == "POST" && p == "/api/verify-clear") {
+        std::lock_guard<std::mutex> lock(antennaMutex);
+        verifyCounts.clear();
+        verifyStartMs = epochMillisNow();
+        ok("{\"status\":\"success\"}");
     } else if (m == "GET" && p == "/api/esp32/ota") {
         ok(otaJson());
     } else if (m == "POST" && p == "/api/esp32/ota") {

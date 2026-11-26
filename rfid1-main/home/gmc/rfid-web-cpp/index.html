@@ -182,6 +182,47 @@
 
   <!-- WRITE -->
   <section class="tab" id="tab-write" hidden>
+    <div class="card" id="b-card">
+      <h2 data-t="bTitle">Batch write from Excel</h2>
+      <div class="grid2">
+        <div style="display:grid;gap:6px;font-size:13px;font-weight:600"><span data-t="bPaste">Paste a column from Excel (one value per line) or load a .csv</span>
+          <textarea id="b-input" rows="5" class="mono" spellcheck="false" placeholder="U704-RSB-2R-110&#10;U704-RSB-2R-111&#10;U704-RSB-2R-112" style="width:100%;border:1px solid var(--line);background:var(--card);border-radius:8px;padding:8px"></textarea>
+          <span class="row" style="font-weight:400;gap:14px"><input type="file" id="b-file" accept=".csv,.txt"> <label class="row"><span data-t="bCol">Column</span> <select id="b-col"><option value="0">1</option></select></label> <label class="row"><input type="checkbox" id="b-header"> <span data-t="bHeader">First row is a header</span></label></span></div>
+        <div style="display:grid;gap:10px;align-content:start">
+          <label class="row"><span data-t="bCopies">Tags per value</span> <input type="number" id="b-copies" min="1" max="10" value="2"></label>
+          <label class="row"><input type="checkbox" id="b-nodash"> <span data-t="bNoDash">Remove "-" (fits 12-char / 96-bit tags)</span></label>
+          <span class="muted" data-t="bAntHint">Uses the antenna and write power from "1. Find the tag" below. Keep power low (5-15 dBm) so only tags on the antenna are written.</span>
+          <div class="row"><button id="b-load" class="btn blue" data-t="bLoad">Load list</button><button id="b-clear" class="btn" data-t="bClearList">Clear list</button><button id="b-csv" class="btn" data-t="bCsv">Download result</button></div>
+        </div>
+      </div>
+      <div id="b-panel" hidden style="margin-top:14px;border:2px solid var(--line);border-radius:12px;padding:14px">
+        <div class="row" style="align-items:flex-end">
+          <div style="flex:1;min-width:220px">
+            <div class="muted" data-t="bNow">Now writing</div>
+            <div id="b-value" class="mono" style="font-size:30px;font-weight:800;word-break:break-all">-</div>
+            <div id="b-copyinfo" style="font-size:18px;font-weight:700"></div>
+          </div>
+          <div style="text-align:right">
+            <div id="b-progress" style="font-size:20px;font-weight:700"></div>
+            <div class="muted" id="b-speed"></div>
+          </div>
+        </div>
+        <div class="bar" style="height:10px;border-radius:5px;background:var(--chip);margin:10px 0;padding:0;overflow:hidden"><i id="b-bar" style="display:block;height:100%;width:0;background:var(--ok)"></i></div>
+        <p class="msg" id="b-msg" style="font-size:16px"></p>
+        <div class="row">
+          <button id="b-start" class="btn primary" data-t="bStart">Start auto write</button>
+          <button id="b-stop" class="btn danger" data-t="bStop" disabled>Stop</button>
+          <button id="b-prev" class="btn" data-t="bPrev">◀ Back</button>
+          <button id="b-skip" class="btn" data-t="bSkip">Skip ▶</button>
+          <span class="spacer"></span>
+          <label class="row muted"><input type="checkbox" id="b-sound" checked> <span data-t="bSound">Beep</span></label>
+        </div>
+        <div class="tablewrap" style="max-height:35vh;margin-top:12px"><table>
+          <thead><tr><th>#</th><th data-t="bValue">Value</th><th data-t="bDone">Written</th><th data-t="bTags">Tags (old EPC)</th></tr></thead>
+          <tbody id="b-list"></tbody>
+        </table></div>
+      </div>
+    </div>
     <div class="card">
       <h2 data-t="step1">1. Find the tag</h2>
       <div class="row">
@@ -284,7 +325,7 @@ const T = {
     near: 'Near', far: 'Far', hint3d: 'Drag = rotate · Right-drag / Shift = pan · Wheel / pinch = zoom · Double-click = reset', vTop: 'Top', vFront: 'Front', vSide: 'Side', nearest: 'Nearest first', window: 'Window', noTags3d: 'No tags - press Start',
     note3d: 'Position is an estimate from the RSSI at each antenna (stronger = closer). Set antenna positions in the Antennas tab.',
     step1: '1. Find the tag', writePower: 'Write power', probe: 'Find tags', probeHint: 'Put only the tag you want to write near the antenna. If several show up, pick one.',
-    step2: '2. Write', memory: 'Memory', wordPtr: 'Start word', newData: 'New data', format: 'Format', fmtText: 'Text (e.g. U704-RSB-2R-110)', chars: 'chars', long96: 'over 12 chars = 128 bit: some tags only take 96 bit (12 chars)', badText: 'Text: English letters, digits and symbols only', esp32Text: 'ESP32 types text',  password: 'Access password', autoInc: 'Auto +1 after success (batch; text: last number +1)', write: 'Write',
+    step2: '2. Write', memory: 'Memory', wordPtr: 'Start word', bTitle: 'Batch write from Excel', bPaste: 'Paste a column from Excel (one value per line) or load a .csv', bCol: 'Column', bHeader: 'First row is a header', bCopies: 'Tags per value', bNoDash: 'Remove "-" (fits 12-char / 96-bit tags)', bAntHint: 'Uses the antenna and write power from "1. Find the tag" below. Keep power low (5-15 dBm) so only tags on the antenna are written.', bLoad: 'Load list', bClearList: 'Clear list', bCsv: 'Download result', bNow: 'Now writing', bStart: 'Start auto write', bStop: 'Stop', bPrev: '◀ Back', bSkip: 'Skip ▶', bSound: 'Beep', bValue: 'Value', bDone: 'Written', bTags: 'Tags (old EPC)', bCopy: 'tag', bOf: 'of', bPlace: 'Put blank tags on the antenna', bWaiting: 'Waiting for blank tags...', bTooMany: 'Too many blank tags on the antenna', bOnly: 'leave only', bWrote: 'Written', bAllDone: 'All done!', bLoaded: 'values loaded', bLong: 'values are over 12 characters (128 bit) - if writing fails, tick Remove "-"', bConfirmClear: 'Clear the list and progress?', bEmpty: 'No values found', bFail: 'Write failed, retrying', bPerMin: 'tags/min', bRemove: 'Done - remove the tags, put the next blank ones', newData: 'New data', format: 'Format', fmtText: 'Text (e.g. U704-RSB-2R-110)', chars: 'chars', long96: 'over 12 chars = 128 bit: some tags only take 96 bit (12 chars)', badText: 'Text: English letters, digits and symbols only', esp32Text: 'ESP32 types text',  password: 'Access password', autoInc: 'Auto +1 after success (batch; text: last number +1)', write: 'Write',
     history: 'History', from: 'From', to: 'To', result: 'Result', antSettings: 'Antenna settings', enabled: 'On', power: 'Power (dBm)', applied: 'Reader now', setAll: 'Set all', apply: 'Apply', save: 'Save',
     antNote: 'Saved on the Pi (rfid-config.json) - survives refresh and reboot. "Reader now" = power the reader confirmed during the last scan. Positions/angles are for the 3D view: X = left/right, Y = real mounting height (floor to antenna centre), used for upper/lower level, Z = along the passage. Yaw (top view): 0 = facing +Z along the passage, 90 = facing right (+X), -90 = facing left. Tilt: + up, - down. Beam = antenna beam width (patch ~60-70).', yaw: 'Yaw °', tilt: 'Tilt °', beam: 'Beam °', showBeam: 'Beams', dirAB: 'Gate 1 → 2', dirBA: 'Gate 2 → 1', dirName: 'Gate 1 → 2 means', dirIn: 'IN', dirOut: 'OUT', dirNone: '-', levelSplit: 'Level split', showLevel: 'Levels', lvUp: 'Upper', lvDown: 'Lower', lvUnsure: 'Unsure', height: 'Height',
     scanning: 'Scanning', stopped: 'Stopped', detected: 'Tag detected', idle: 'No tag', tags: 'tags', pickTag: 'Pick a target tag first', working: 'Working...', saved: 'Saved' },
@@ -293,7 +334,7 @@ const T = {
     near: 'ใกล้', far: 'ไกล', hint3d: 'ลาก = หมุน · คลิกขวาลาก / Shift = เลื่อน · ล้อเมาส์ / 2 นิ้ว = ซูม · ดับเบิลคลิก = รีเซ็ต', vTop: 'บน', vFront: 'หน้า', vSide: 'ข้าง', nearest: 'ใกล้สุดก่อน', window: 'ช่วงเวลา', noTags3d: 'ยังไม่มีแท็ก - กดเริ่ม',
     note3d: 'ตำแหน่งเป็นค่าประมาณจาก RSSI ของแต่ละเสา (แรง = ใกล้) ตั้งตำแหน่งเสาได้ที่แท็บ "เสา"',
     step1: '1. หาแท็ก', writePower: 'กำลังเขียน', probe: 'ค้นหาแท็ก', probeHint: 'วางเฉพาะแท็กที่จะเขียนไว้ใกล้เสา ถ้าเจอหลายอันให้เลือกเป้าหมาย',
-    step2: '2. เขียน', memory: 'หน่วยความจำ', wordPtr: 'เริ่มที่ word', newData: 'ข้อมูลใหม่', format: 'รูปแบบ', fmtText: 'ข้อความ (เช่น U704-RSB-2R-110)', chars: 'ตัวอักษร', long96: 'เกิน 12 ตัว = 128 bit แท็กบางรุ่นรับได้แค่ 96 bit (12 ตัว)', badText: 'ข้อความใช้ได้เฉพาะภาษาอังกฤษ ตัวเลข และสัญลักษณ์', esp32Text: 'ESP32 พิมพ์เป็นข้อความ',  password: 'รหัสผ่าน (Access)', autoInc: '+1 อัตโนมัติหลังเขียนสำเร็จ (โหมดข้อความ: เลขท้าย +1 เช่น 110 → 111)', write: 'เขียน',
+    step2: '2. เขียน', memory: 'หน่วยความจำ', wordPtr: 'เริ่มที่ word', bTitle: 'เขียนหลายแท็กจาก Excel', bPaste: 'วางคอลัมน์จาก Excel (บรรทัดละค่า) หรือโหลดไฟล์ .csv', bCol: 'คอลัมน์', bHeader: 'แถวแรกเป็นหัวตาราง', bCopies: 'จำนวนแท็กต่อค่า', bNoDash: 'ตัดขีด "-" ออก (สำหรับแท็ก 96 bit / 12 ตัว)', bAntHint: 'ใช้เสาและกำลังเขียนจากช่อง "1. หาแท็ก" ด้านล่าง ตั้งกำลังต่ำ (5-15 dBm) จะได้เขียนเฉพาะแท็กที่วางบนเสา', bLoad: 'โหลดรายการ', bClearList: 'ล้างรายการ', bCsv: 'ดาวน์โหลดผล', bNow: 'กำลังเขียน', bStart: 'เริ่มเขียนอัตโนมัติ', bStop: 'หยุด', bPrev: '◀ ย้อน', bSkip: 'ข้าม ▶', bSound: 'เสียง', bValue: 'ค่า', bDone: 'เขียนแล้ว', bTags: 'แท็ก (EPC เดิม)', bCopy: 'แท็กที่', bOf: 'จาก', bPlace: 'วางแท็กเปล่าบนเสา', bWaiting: 'รอแท็กเปล่า...', bTooMany: 'มีแท็กเปล่าบนเสามากเกินไป', bOnly: 'วางไว้แค่', bWrote: 'เขียนแล้ว', bAllDone: 'เขียนครบทุกค่าแล้ว!', bLoaded: 'ค่า โหลดแล้ว', bLong: 'ค่ายาวเกิน 12 ตัว (128 bit) ถ้าเขียนไม่ผ่านให้ติ๊ก ตัดขีด', bConfirmClear: 'ล้างรายการและความคืบหน้าทั้งหมด?', bEmpty: 'ไม่พบค่าในรายการ', bFail: 'เขียนไม่ผ่าน กำลังลองใหม่', bPerMin: 'แท็ก/นาที', bRemove: 'ครบแล้ว - เอาแท็กออก แล้ววางคู่ต่อไป', newData: 'ข้อมูลใหม่', format: 'รูปแบบ', fmtText: 'ข้อความ (เช่น U704-RSB-2R-110)', chars: 'ตัวอักษร', long96: 'เกิน 12 ตัว = 128 bit แท็กบางรุ่นรับได้แค่ 96 bit (12 ตัว)', badText: 'ข้อความใช้ได้เฉพาะภาษาอังกฤษ ตัวเลข และสัญลักษณ์', esp32Text: 'ESP32 พิมพ์เป็นข้อความ',  password: 'รหัสผ่าน (Access)', autoInc: '+1 อัตโนมัติหลังเขียนสำเร็จ (โหมดข้อความ: เลขท้าย +1 เช่น 110 → 111)', write: 'เขียน',
     history: 'ประวัติ', from: 'จาก', to: 'เป็น', result: 'ผล', antSettings: 'ตั้งค่าเสา', enabled: 'เปิด', power: 'กำลัง (dBm)', applied: 'ที่ Reader ใช้จริง', setAll: 'ตั้งทุกเสา', apply: 'ใช้', save: 'บันทึก',
     antNote: 'บันทึกไว้บน Pi (rfid-config.json) รีเฟรชหน้า/รีบูตค่ายังอยู่ "ที่ Reader ใช้จริง" = ค่าที่ Reader ตอบรับตอนสแกนล่าสุด ตำแหน่ง/มุมใช้กับหน้า 3D: X = ซ้าย/ขวา, Y = ความสูงจริงของเสา (พื้นถึงกลางเสา) ใช้แยกชั้นบน/ล่าง, Z = ตามทางเดิน. Yaw (มองจากบน): 0 = หันตามทางเดิน (+Z), 90 = หันขวา (+X), -90 = หันซ้าย. Tilt: + เงย, - ก้ม. Beam = ความกว้างลำคลื่นเสา (patch ประมาณ 60-70)', yaw: 'หัน °', tilt: 'ก้มเงย °', beam: 'ลำคลื่น °', showBeam: 'ลำคลื่น', dirAB: 'ประตู 1 → 2', dirBA: 'ประตู 2 → 1', dirName: 'ประตู 1 → 2 คือ', dirIn: 'เข้า', dirOut: 'ออก', dirNone: '-', levelSplit: 'แบ่งชั้นที่', showLevel: 'แสดงชั้น', lvUp: 'ชั้นบน', lvDown: 'ชั้นล่าง', lvUnsure: 'ไม่แน่ใจ', height: 'สูง',
     scanning: 'กำลังสแกน', stopped: 'หยุด', detected: 'เจอแท็ก', idle: 'ไม่มีแท็ก', tags: 'แท็ก', pickTag: 'เลือกแท็กเป้าหมายก่อน', working: 'กำลังทำงาน...', saved: 'บันทึกแล้ว' },
@@ -964,6 +1005,172 @@ async function pollLive() {
   setTimeout(pollLive, 300);
 }
 
+
+// ---------- batch write from Excel ----------
+// list item: {v: value as typed in Excel, w: [{old, at}]}  (w = tags written)
+const B = { list: [], idx: 0, copies: 2, running: false, noDash: false, times: [] };
+function bLoadState() {
+  try { const d = JSON.parse(localStorage.getItem('rfid-batch') || 'null'); if (d && Array.isArray(d.list)) Object.assign(B, d, { running: false, times: [] }); } catch {}
+}
+function bSave() { try { localStorage.setItem('rfid-batch', JSON.stringify({ list: B.list, idx: B.idx, copies: B.copies, noDash: B.noDash })); } catch {} }
+function bText(v) { return B.noDash ? v.replace(/-/g, '') : v; }
+function bRows(text) {
+  return text.replace(/\r/g, '').split('\n').map((line) => {
+    // Excel paste = tab separated; csv = comma/semicolon separated (simple quotes)
+    const sep = line.includes('\t') ? '\t' : line.includes(';') && !line.includes(',') ? ';' : ',';
+    return line.split(sep).map((c) => c.trim().replace(/^"(.*)"$/, '$1').trim());
+  });
+}
+function bColumns() {
+  const rows = bRows($('b-input').value);
+  const n = Math.max(1, ...rows.map((r) => r.length));
+  const cur = $('b-col').value;
+  $('b-col').innerHTML = Array.from({ length: n }, (_, i) => `<option value="${i}">${i + 1}${rows[0] && rows[0][i] ? ' (' + esc(rows[0][i].slice(0, 16)) + ')' : ''}</option>`).join('');
+  if (Number(cur) < n) $('b-col').value = cur;
+}
+$('b-input').oninput = bColumns;
+$('b-file').onchange = async () => {
+  const f = $('b-file').files[0]; if (!f) return;
+  $('b-input').value = await f.text(); bColumns();
+};
+$('b-load').onclick = () => {
+  const col = Number($('b-col').value) || 0;
+  let rows = bRows($('b-input').value);
+  if ($('b-header').checked) rows = rows.slice(1);
+  const values = rows.map((r) => (r[col] || '').trim()).filter((v) => v);
+  if (!values.length) return msg($('b-msg'), t('bEmpty'), 'bad'), ($('b-panel').hidden = false);
+  if (B.list.some((x) => x.w.length) && !confirm(t('bConfirmClear'))) return;
+  B.list = values.map((v) => ({ v, w: [] }));
+  B.idx = 0;
+  B.copies = Math.max(1, Math.min(10, Number($('b-copies').value) || 2));
+  B.noDash = $('b-nodash').checked;
+  bSave(); bRender();
+  const bad = values.filter((v) => !/^[\x20-\x7e]+$/.test(v));
+  const long = values.filter((v) => bText(v).length > 12);
+  msg($('b-msg'), `${values.length} ${t('bLoaded')}` + (bad.length ? ` · ⚠ ${bad.length}: ${t('badText')}` : '') + (long.length ? ` · ⚠ ${long.length} ${t('bLong')}` : ''), bad.length ? 'bad' : 'ok');
+};
+$('b-copies').onchange = () => { B.copies = Math.max(1, Math.min(10, Number($('b-copies').value) || 2)); bSave(); bRender(); };
+$('b-nodash').onchange = () => { B.noDash = $('b-nodash').checked; bSave(); bRender(); };
+$('b-clear').onclick = () => { if (!B.list.length || confirm(t('bConfirmClear'))) { bStop(); B.list = []; B.idx = 0; bSave(); bRender(); msg($('b-msg'), ''); } };
+$('b-csv').onclick = () => {
+  const lines = ['value,written_as,tag_no,old_epc,new_epc,time'];
+  B.list.forEach((x) => x.w.forEach((w, i) => lines.push(`"${x.v}","${bText(x.v)}",${i + 1},${w.old},${textToHex(bText(x.v))},${w.at}`)));
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' }));
+  a.download = 'rfid-batch-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '') + '.csv';
+  a.click();
+};
+function bNextIdx(from) { for (let i = from; i < B.list.length; i++) if (B.list[i].w.length < B.copies) return i; return -1; }
+function bRender() {
+  $('b-panel').hidden = !B.list.length;
+  $('b-copies').value = B.copies; $('b-nodash').checked = B.noDash;
+  if (!B.list.length) return;
+  const total = B.list.length * B.copies;
+  const done = B.list.reduce((n, x) => n + Math.min(x.w.length, B.copies), 0);
+  const cur = B.list[B.idx];
+  $('b-value').textContent = cur ? bText(cur.v) : '-';
+  $('b-copyinfo').textContent = cur ? `${t('bCopy')} ${Math.min(cur.w.length + 1, B.copies)} ${t('bOf')} ${B.copies}` + (cur.w.length >= B.copies ? ' ✓' : '') : '';
+  $('b-progress').textContent = `${B.list.filter((x) => x.w.length >= B.copies).length} / ${B.list.length}`;
+  $('b-bar').style.width = (total ? done * 100 / total : 0) + '%';
+  const recent = B.times.filter((x) => Date.now() - x < 60000).length;
+  $('b-speed').textContent = recent ? `${recent} ${t('bPerMin')}` : '';
+  $('b-start').disabled = B.running; $('b-stop').disabled = !B.running;
+  $('b-panel').style.borderColor = B.running ? 'var(--ok)' : 'var(--line)';
+  const from = Math.max(0, B.idx - 3);
+  $('b-list').innerHTML = B.list.slice(from, from + 60).map((x, k) => {
+    const i = from + k;
+    return `<tr data-i="${i}" style="cursor:pointer;${i === B.idx ? 'background:color-mix(in srgb, var(--accent) 15%, transparent);font-weight:700' : ''}">
+      <td>${i + 1}</td><td class="mono">${esc(bText(x.v))}</td>
+      <td>${x.w.length >= B.copies ? '✓ ' : ''}${x.w.length}/${B.copies}</td>
+      <td class="mono muted" style="font-size:11px">${x.w.map((w) => esc(w.old)).join('<br>')}</td></tr>`;
+  }).join('');
+  document.querySelectorAll('#b-list tr').forEach((tr) => tr.onclick = () => { B.idx = Number(tr.dataset.i); bSave(); bRender(); });
+}
+let audioCtx = null;
+function beep(freq = 1200, ms = 90, times = 1) {
+  if (!$('b-sound').checked) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    for (let k = 0; k < times; k++) {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.frequency.value = freq; o.connect(g); g.connect(audioCtx.destination);
+      const t0 = audioCtx.currentTime + k * (ms + 60) / 1000;
+      g.gain.setValueAtTime(0.25, t0); o.start(t0); o.stop(t0 + ms / 1000);
+    }
+  } catch {}
+}
+function bStop() { B.running = false; bRender(); }
+$('b-stop').onclick = bStop;
+$('b-skip').onclick = () => { if (B.idx < B.list.length - 1) B.idx++; bSave(); bRender(); };
+$('b-prev').onclick = () => { if (B.idx > 0) B.idx--; bSave(); bRender(); };
+$('b-start').onclick = async () => {
+  if (!B.list.length) return;
+  const next = bNextIdx(B.idx) >= 0 ? bNextIdx(B.idx) : bNextIdx(0);
+  if (next < 0) return msg($('b-msg'), t('bAllDone'), 'ok');
+  B.idx = next; B.running = true; bRender(); beep(900, 60);
+  if (state && state.scanning) { try { await api('/api/scan-control', { action: 'stop' }); } catch {} }  // writing is faster with scanning off
+  bLoop();
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function bLoop() {
+  let waitingForRemoval = false;
+  while (B.running) {
+    const cur = B.list[B.idx];
+    if (!cur) { B.running = false; break; }
+    // all values (as hex) that the list writes: tags holding one of them are "already done", never overwritten
+    const listHex = new Set(B.list.map((x) => textToHex(bText(x.v))));
+    let seen = [];
+    try {
+      const r = await api('/api/tag/probe', { antenna: Number($('w-ant').value), power: Number($('w-power').value), rounds: 2 });
+      seen = r.seen || [];
+    } catch (e) { msg($('b-msg'), e.message, 'bad'); await sleep(1000); continue; }
+    if (!B.running) break;
+    const blanks = seen.filter((s) => !listHex.has(s.epc));
+    const need = B.copies - cur.w.length;
+    if (waitingForRemoval) {
+      // previous value finished: wait until its tags leave the antenna before using new blanks for the next value,
+      // so a pair never gets split across two values by accident
+      const prevHex = B.idx > 0 ? textToHex(bText(B.list[B.idx - 1].v)) : '';
+      if (seen.some((s) => s.epc === prevHex)) { msg($('b-msg'), t('bRemove'), 'ok'); await sleep(250); continue; }
+      waitingForRemoval = false;
+    }
+    if (!blanks.length) { msg($('b-msg'), `${t('bWaiting')} (${t('bPlace')} ${need})`); await sleep(200); continue; }
+    if (blanks.length > need) {
+      msg($('b-msg'), `⚠ ${t('bTooMany')} (${blanks.length}) - ${t('bOnly')} ${need}`, 'bad');
+      beep(300, 150); await sleep(800); continue;
+    }
+    const hex = textToHex(bText(cur.v));
+    for (const tag of blanks) {
+      if (!B.running) break;
+      let r;
+      try {
+        r = await api('/api/tag/write', { antenna: Number($('w-ant').value), power: Number($('w-power').value), target: tag.epc, mem: 'epc', data: hex, password: '00000000', rounds: 1 });
+      } catch (e) { r = { ok: false, message: e.message }; }
+      if (r.ok) {
+        cur.w.push({ old: tag.epc, at: new Date().toLocaleString('sv-SE') });
+        B.times.push(Date.now());
+        bSave();
+        beep(1400, 70);
+        msg($('b-msg'), `✓ ${t('bWrote')} ${bText(cur.v)} (${cur.w.length}/${B.copies})`, 'ok');
+        $('w-hist').insertAdjacentHTML('afterbegin', `<tr><td>${new Date().toLocaleTimeString()}</td><td>${$('w-ant').value}</td><td class="mono">${epcHtml(tag.epc)}</td><td class="mono">${epcHtml(hex)}</td><td>✓ batch</td></tr>`);
+      } else {
+        msg($('b-msg'), `${t('bFail')}: ${r.message}`, 'bad');
+        beep(300, 150);
+      }
+      bRender();
+    }
+    if (cur.w.length >= B.copies) {
+      const next = bNextIdx(B.idx + 1);
+      if (next < 0) { B.running = false; bRender(); beep(1800, 120, 3); msg($('b-msg'), t('bAllDone'), 'ok'); break; }
+      B.idx = next; bSave(); bRender();
+      beep(1800, 90, 2);
+      waitingForRemoval = true;
+    }
+  }
+  bRender();
+}
+bLoadState();
+bRender();
 
 // ---------- ESP32 firmware update ----------
 let otaTimer = null;

@@ -1000,6 +1000,7 @@ struct TagJob {
     int wordPtr = 0;      // user memory start word
     std::string data;     // hex
     std::string password; // 8 hex chars
+    int rounds = 3;       // inventory rounds used to find tags (batch mode uses fewer, for speed)
     std::promise<TagJobResult> promise;
 };
 
@@ -1136,7 +1137,7 @@ public:
 
         // 1) See which tags are in front of the chosen antenna (3 rounds).
         std::map<std::string, TagHit> seen;
-        for (int round = 0; round < 3; ++round) {
+        for (int round = 0; round < job.rounds; ++round) {
             for (const auto& hit : inventory(job.antenna, 600)) {
                 auto it = seen.find(hit.epc);
                 if (it == seen.end() || hit.rssi > it->second.rssi) seen[hit.epc] = hit;
@@ -1669,6 +1670,7 @@ void handleClient(int client) {
         job->wordPtr = jsonInteger(req.body, "word_ptr", 0);
         job->data = jsonValue(req.body, "data");
         job->password = jsonValue(req.body, "password");
+        job->rounds = std::max(1, std::min(5, jsonInteger(req.body, "rounds", 3)));
         if (job->antenna < 1 || job->antenna > ReceiverCount) {
             bad("antenna must be 1-4");
         } else if (job->power > 33) {

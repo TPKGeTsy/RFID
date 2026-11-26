@@ -354,7 +354,7 @@ const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ==
 // ---------- i18n ----------
 const T = {
   en: { reader: 'Reader', start: 'Start', stop: 'Stop', modeNormal: 'Normal', modeBuffer: 'Buffer (fast)', tabScan: 'Scan', tab3d: '3D Position', tabWrite: 'Write Tag', tabAntenna: 'Antennas', tabNetwork: 'Network', tabEsp32: 'ESP32 update', tabVerify: 'Verify', vTitle: 'Verify tags against a list', vExpected: 'Tags needed per value', vHint: 'Matching ignores "-", spaces and upper/lower case. Start scanning and pass the baskets through the gate.', vStart: 'Start checking', vReset: 'Clear results', vNeed: 'Need', vFound: 'Found', vStatus: 'Status', vOk: 'Complete', vShort: 'Missing tags', vNone: 'Not found yet', vOver: 'Too many', vUnknown: 'Not in list', vAll: 'All',  otaTitle: 'ESP32 firmware update (over the wire, no USB)', otaHelp: 'Pick firmware.bin and press Update. Takes about 2-7 minutes. Keep the Pi and ESP32 powered. The old firmware keeps running if anything fails.', otaStart: 'Update ESP32', otaPick: 'Pick the firmware.bin file first', otaUploading: 'Uploading to the Pi...', otaSending: 'Sending to ESP32', otaDone: 'Done - ESP32 restarted with the new firmware', otaLeave: 'Updating - do not close this page or power off',
-    allAnt: 'All antennas', gateAuto: 'CH: follow ESP32', gateAll: 'All antennas', chOff: 'other channel', chNone: 'CH: all (no ESP32)', srcNormal: 'Normal log', srcBuffer: 'Buffer log', refresh: 'Refresh', clear: 'Clear', csv: 'Export CSV', time: 'Time', ant: 'Ant', count: 'Count', noData: 'No readings yet',
+    allAnt: 'All antennas', values: 'values', tagsWord: 'tags', gateAuto: 'CH: follow ESP32', gateAll: 'All antennas', chOff: 'other channel', chNone: 'CH: all (no ESP32)', srcNormal: 'Normal log', srcBuffer: 'Buffer log', refresh: 'Refresh', clear: 'Clear', csv: 'Export CSV', time: 'Time', ant: 'Ant', count: 'Count', noData: 'No readings yet',
     near: 'Near', far: 'Far', hint3d: 'Drag = rotate · Right-drag / Shift = pan · Wheel / pinch = zoom · Double-click = reset', vTop: 'Top', vFront: 'Front', vSide: 'Side', nearest: 'Nearest first', window: 'Window', noTags3d: 'No tags - press Start',
     note3d: 'Position is an estimate from the RSSI at each antenna (stronger = closer). Set antenna positions in the Antennas tab.',
     step1: '1. Find the tag', writePower: 'Write power', probe: 'Find tags', probeHint: 'Put only the tag you want to write near the antenna. If several show up, pick one.',
@@ -363,7 +363,7 @@ const T = {
     antNote: 'Saved on the Pi (rfid-config.json) - survives refresh and reboot. "Reader now" = power the reader confirmed during the last scan. Positions/angles are for the 3D view: X = left/right, Y = real mounting height (floor to antenna centre), used for upper/lower level, Z = along the passage. Yaw (top view): 0 = facing +Z along the passage, 90 = facing right (+X), -90 = facing left. Tilt: + up, - down. Beam = antenna beam width (patch ~60-70).', yaw: 'Yaw °', tilt: 'Tilt °', beam: 'Beam °', showBeam: 'Beams', dirAB: 'Gate 1 → 2', dirBA: 'Gate 2 → 1', dirName: 'Gate 1 → 2 means', dirIn: 'IN', dirOut: 'OUT', dirNone: '-', levelSplit: 'Level split', showLevel: 'Levels', lvUp: 'Upper', lvDown: 'Lower', lvUnsure: 'Unsure', height: 'Height',
     scanning: 'Scanning', stopped: 'Stopped', detected: 'Tag detected', idle: 'No tag', tags: 'tags', pickTag: 'Pick a target tag first', working: 'Working...', saved: 'Saved' },
   th: { reader: 'Reader', start: 'เริ่ม', stop: 'หยุด', modeNormal: 'ปกติ', modeBuffer: 'Buffer (เร็ว)', tabScan: 'สแกน', tab3d: 'ตำแหน่ง 3D', tabWrite: 'เขียนแท็ก', tabAntenna: 'เสา', tabNetwork: 'เครือข่าย', tabEsp32: 'อัปเดต ESP32', tabVerify: 'ตรวจสอบ', vTitle: 'ตรวจสอบแท็กเทียบกับรายการ', vExpected: 'ต้องมีกี่แท็กต่อค่า', vHint: 'เทียบแบบไม่สนขีด "-" ช่องว่าง และตัวเล็ก/ใหญ่ กดเริ่มตรวจแล้วให้ตะกร้าวิ่งผ่านเกต', vStart: 'เริ่มตรวจ', vReset: 'ล้างผล', vNeed: 'ต้องมี', vFound: 'เจอ', vStatus: 'สถานะ', vOk: 'ครบ', vShort: 'ขาด', vNone: 'ยังไม่เจอ', vOver: 'เกิน', vUnknown: 'ไม่อยู่ในรายการ', vAll: 'ทั้งหมด',  otaTitle: 'อัปเดตเฟิร์มแวร์ ESP32 (ผ่านสาย ไม่ต้องเสียบ USB)', otaHelp: 'เลือกไฟล์ firmware.bin แล้วกดอัปเดต ใช้เวลาประมาณ 2-7 นาที ห้ามปิดไฟ Pi/ESP32 ระหว่างอัปเดต ถ้าล้มเหลว ESP32 จะใช้เวอร์ชันเดิมต่อ', otaStart: 'อัปเดต ESP32', otaPick: 'เลือกไฟล์ firmware.bin ก่อน', otaUploading: 'กำลังอัปโหลดไฟล์ขึ้น Pi...', otaSending: 'กำลังส่งเข้า ESP32', otaDone: 'สำเร็จ - ESP32 รีสตาร์ทด้วยเวอร์ชันใหม่แล้ว', otaLeave: 'กำลังอัปเดต - ห้ามปิดไฟ',
-    allAnt: 'ทุกเสา', gateAuto: 'CH: ตาม ESP32', gateAll: 'ทุกเสา', chOff: 'ไม่ได้อยู่ CH นี้', chNone: 'CH: ทุกเสา (ไม่มี ESP32)', srcNormal: 'Log ปกติ', srcBuffer: 'Log Buffer', refresh: 'รีเฟรช', clear: 'ล้าง', csv: 'ดาวน์โหลด CSV', time: 'เวลา', ant: 'เสา', count: 'จำนวน', noData: 'ยังไม่มีข้อมูล',
+    allAnt: 'ทุกเสา', values: 'ค่า', tagsWord: 'แท็ก', gateAuto: 'CH: ตาม ESP32', gateAll: 'ทุกเสา', chOff: 'ไม่ได้อยู่ CH นี้', chNone: 'CH: ทุกเสา (ไม่มี ESP32)', srcNormal: 'Log ปกติ', srcBuffer: 'Log Buffer', refresh: 'รีเฟรช', clear: 'ล้าง', csv: 'ดาวน์โหลด CSV', time: 'เวลา', ant: 'เสา', count: 'จำนวน', noData: 'ยังไม่มีข้อมูล',
     near: 'ใกล้', far: 'ไกล', hint3d: 'ลาก = หมุน · คลิกขวาลาก / Shift = เลื่อน · ล้อเมาส์ / 2 นิ้ว = ซูม · ดับเบิลคลิก = รีเซ็ต', vTop: 'บน', vFront: 'หน้า', vSide: 'ข้าง', nearest: 'ใกล้สุดก่อน', window: 'ช่วงเวลา', noTags3d: 'ยังไม่มีแท็ก - กดเริ่ม',
     note3d: 'ตำแหน่งเป็นค่าประมาณจาก RSSI ของแต่ละเสา (แรง = ใกล้) ตั้งตำแหน่งเสาได้ที่แท็บ "เสา"',
     step1: '1. หาแท็ก', writePower: 'กำลังเขียน', probe: 'ค้นหาแท็ก', probeHint: 'วางเฉพาะแท็กที่จะเขียนไว้ใกล้เสา ถ้าเจอหลายอันให้เลือกเป้าหมาย',
@@ -372,7 +372,7 @@ const T = {
     antNote: 'บันทึกไว้บน Pi (rfid-config.json) รีเฟรชหน้า/รีบูตค่ายังอยู่ "ที่ Reader ใช้จริง" = ค่าที่ Reader ตอบรับตอนสแกนล่าสุด ตำแหน่ง/มุมใช้กับหน้า 3D: X = ซ้าย/ขวา, Y = ความสูงจริงของเสา (พื้นถึงกลางเสา) ใช้แยกชั้นบน/ล่าง, Z = ตามทางเดิน. Yaw (มองจากบน): 0 = หันตามทางเดิน (+Z), 90 = หันขวา (+X), -90 = หันซ้าย. Tilt: + เงย, - ก้ม. Beam = ความกว้างลำคลื่นเสา (patch ประมาณ 60-70)', yaw: 'หัน °', tilt: 'ก้มเงย °', beam: 'ลำคลื่น °', showBeam: 'ลำคลื่น', dirAB: 'ประตู 1 → 2', dirBA: 'ประตู 2 → 1', dirName: 'ประตู 1 → 2 คือ', dirIn: 'เข้า', dirOut: 'ออก', dirNone: '-', levelSplit: 'แบ่งชั้นที่', showLevel: 'แสดงชั้น', lvUp: 'ชั้นบน', lvDown: 'ชั้นล่าง', lvUnsure: 'ไม่แน่ใจ', height: 'สูง',
     scanning: 'กำลังสแกน', stopped: 'หยุด', detected: 'เจอแท็ก', idle: 'ไม่มีแท็ก', tags: 'แท็ก', pickTag: 'เลือกแท็กเป้าหมายก่อน', working: 'กำลังทำงาน...', saved: 'บันทึกแล้ว' },
   zh: { reader: '读写器', start: '开始', stop: '停止', modeNormal: '普通', modeBuffer: '缓冲 (快速)', tabScan: '扫描', tab3d: '3D 位置', tabWrite: '写标签', tabAntenna: '天线', tabNetwork: '网络', tabEsp32: 'ESP32 更新', otaTitle: 'ESP32 固件更新 (通过线缆, 无需 USB)', otaHelp: '选择 firmware.bin 后点击更新, 约 2-7 分钟。更新期间不要断电。失败时 ESP32 继续使用旧固件。', otaStart: '更新 ESP32', otaPick: '请先选择 firmware.bin', otaUploading: '正在上传到 Pi...', otaSending: '正在发送到 ESP32', otaDone: '完成 - ESP32 已用新固件重启', otaLeave: '更新中 - 请勿断电',
-    allAnt: '全部天线', gateAuto: 'CH: 跟随 ESP32', gateAll: '全部天线', chOff: '非当前通道', chNone: 'CH: 全部 (无 ESP32)', srcNormal: '普通记录', srcBuffer: '缓冲记录', refresh: '刷新', clear: '清除', csv: '导出 CSV', time: '时间', ant: '天线', count: '次数', noData: '暂无数据',
+    allAnt: '全部天线', values: '个值', tagsWord: '标签', gateAuto: 'CH: 跟随 ESP32', gateAll: '全部天线', chOff: '非当前通道', chNone: 'CH: 全部 (无 ESP32)', srcNormal: '普通记录', srcBuffer: '缓冲记录', refresh: '刷新', clear: '清除', csv: '导出 CSV', time: '时间', ant: '天线', count: '次数', noData: '暂无数据',
     near: '近', far: '远', hint3d: '拖动 = 旋转 · 右键/Shift 拖动 = 平移 · 滚轮/双指 = 缩放 · 双击 = 复位', vTop: '俯视', vFront: '正视', vSide: '侧视', nearest: '最近优先', window: '时间窗', noTags3d: '无标签 - 请开始扫描',
     note3d: '位置根据各天线 RSSI 估算 (越强越近)。天线位置在"天线"页设置。',
     step1: '1. 查找标签', writePower: '写入功率', probe: '查找标签', probeHint: '只把要写的标签放在天线附近。如果有多个, 请选择目标。',
@@ -479,14 +479,25 @@ async function loadLog() {
     if (ant === 'ch1') rows = rows.filter((r) => r.antenna <= 2);
     else if (ant === 'ch2') rows = rows.filter((r) => r.antenna >= 3);
     else if (ant !== '0') rows = rows.filter((r) => String(r.antenna) === ant);
-    // group by EPC: same EPC together, antennas 1..4 inside each group
-    rows.sort((a, b) => (a.epc || '').localeCompare(b.epc || '') || a.antenna - b.antenna);
+    // group by LABEL: tags carrying the same text (also the 2 tags of a pair,
+    // even when the writer gave each its own copy byte) show as ONE value
+    const keyOf = (r) => r.text || hexToText(r.epc) || r.epc;
+    rows.sort((a, b) => keyOf(a).localeCompare(keyOf(b)) || a.antenna - b.antenna || a.epc.localeCompare(b.epc));
     const groups = [];
-    for (const r of rows) { const g = groups[groups.length - 1]; if (g && g.epc === r.epc) g.rows.push(r); else groups.push({ epc: r.epc, rows: [r] }); }
-    $('log-info').textContent = `${groups.length} EPC · ${rows.length} rows`;
-    $('log-body').innerHTML = groups.map((g, gi) => g.rows.map((r, i) => `<tr class="${gi % 2 ? 'grp-alt' : ''} ${i === 0 ? 'grp-start' : ''}">
-      ${i === 0 ? `<td class="mono grp-epc" rowspan="${g.rows.length}">${epcHtml(g.epc, g.rows[0].text)}${g.rows.length > 1 ? `<div class="muted">${g.rows.length} ${t('ant')}</div>` : ''}</td>` : ''}
-      <td><span class="tag-a" style="background:${ANT_HEX[r.antenna - 1] || '#888'}">${r.antenna}</span></td><td>${r.rssi}</td><td>${r.rssi_max ?? ''}</td><td>${r.count}</td><td class="muted">${esc(r.timestamp)}</td></tr>`).join('')).join('')
+    for (const r of rows) { const g = groups[groups.length - 1]; if (g && g.key === keyOf(r)) g.rows.push(r); else groups.push({ key: keyOf(r), rows: [r] }); }
+    $('log-info').textContent = `${groups.length} ${t('values')} · ${rows.length} rows`;
+    $('log-body').innerHTML = groups.map((g, gi) => {
+      const epcs = [...new Set(g.rows.map((r) => r.epc))];
+      const ants = new Set(g.rows.map((r) => r.antenna)).size;
+      const label = g.rows[0].text || hexToText(g.rows[0].epc);
+      const head = label
+        ? `<b>${esc(label)}</b>${epcs.map((e) => `<div class="muted" style="font-size:11px">${esc(e)}</div>`).join('')}`
+        : esc(g.key);
+      const info = [epcs.length > 1 ? `${epcs.length} ${t('tagsWord')}` : '', ants > 1 ? `${ants} ${t('ant')}` : ''].filter(Boolean).join(' · ');
+      return g.rows.map((r, i) => `<tr class="${gi % 2 ? 'grp-alt' : ''} ${i === 0 ? 'grp-start' : ''}">
+      ${i === 0 ? `<td class="mono grp-epc" rowspan="${g.rows.length}">${head}${info ? `<div class="muted">${info}</div>` : ''}</td>` : ''}
+      <td><span class="tag-a" style="background:${ANT_HEX[r.antenna - 1] || '#888'}">${r.antenna}</span>${epcs.length > 1 ? ` <span class="muted mono" style="font-size:11px">…${esc(r.epc.slice(-4))}</span>` : ''}</td><td>${r.rssi}</td><td>${r.rssi_max ?? ''}</td><td>${r.count}</td><td class="muted">${esc(r.timestamp)}</td></tr>`).join('');
+    }).join('')
       || `<tr><td colspan="6" class="muted">${t('noData')}</td></tr>`;
   } catch (e) { $('log-info').textContent = e.message; }
 }

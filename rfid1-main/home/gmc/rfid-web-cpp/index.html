@@ -111,6 +111,7 @@
     <button data-tab="antenna" data-t="tabAntenna">Antennas</button>
     <button data-tab="network" data-t="tabNetwork">Network</button>
     <button data-tab="verify" data-t="tabVerify">Verify</button>
+    <button data-tab="reset" data-t="tabReset">Reset tags</button>
     <button data-tab="esp32" data-t="tabEsp32">ESP32 update</button>
   </nav>
 </header>
@@ -193,7 +194,7 @@
           <label class="row"><span data-t="bCopies">Tags per value</span> <input type="number" id="b-copies" min="1" max="10" value="2"></label>
           <label class="row"><input type="checkbox" id="b-nodash"> <span data-t="bNoDash">Remove "-" (fits 12-char / 96-bit tags)</span></label>
           <span class="muted" data-t="bAntHint">Uses the antenna and write power from "1. Find the tag" below. Keep power low (5-15 dBm) so only tags on the antenna are written.</span>
-          <div class="row"><button id="b-load" class="btn blue" data-t="bLoad">Load list</button><button id="b-clear" class="btn" data-t="bClearList">Clear list</button><button id="b-csv" class="btn" data-t="bCsv">Download result</button></div>
+          <div class="row"><button id="b-load" class="btn blue" data-t="bLoad">Load list</button><button id="b-restart" class="btn" data-t="bRestart">Restart count</button><button id="b-clear" class="btn" data-t="bClearList">Clear list</button><button id="b-csv" class="btn" data-t="bCsv">Download result</button></div>
         </div>
       </div>
       <div id="b-panel" hidden style="margin-top:14px;border:2px solid var(--line);border-radius:12px;padding:14px">
@@ -282,6 +283,31 @@
     </div>
   </section>
 
+  <!-- RESET TAGS -->
+  <section class="tab" id="tab-reset" hidden>
+    <div class="card">
+      <h2 data-t="rTitle">Reset tags (write a random EPC)</h2>
+      <p class="muted" data-t="rHelp">Put tags on the antenna: each one gets a random EPC, so it counts as a blank tag again and the Excel writer can write it.</p>
+      <div class="row">
+        <label class="row"><span data-t="ant">Ant</span> <select id="r-ant"><option>1</option><option>2</option><option>3</option><option>4</option></select></label>
+        <label class="row"><span data-t="writePower">Write power</span> <input type="number" id="r-power" min="0" max="33" value="10"> dBm</label>
+        <label class="row"><span data-t="rWhich">Which tags</span> <select id="r-mode"><option value="text" data-t="rOnlyText">Only tags with text (written before)</option><option value="all" data-t="rAll">Every tag on the antenna</option></select></label>
+      </div>
+      <p class="muted" data-t="rWarn">Keep the power low - every matching tag the antenna can hear is reset.</p>
+      <div class="row" style="margin-top:8px">
+        <button id="r-start" class="btn danger" data-t="rStart">Start reset</button>
+        <button id="r-stop" class="btn" data-t="stop" disabled>Stop</button>
+        <span class="spacer"></span>
+        <span id="r-count" style="font-size:22px;font-weight:800">0</span><span class="muted" data-t="rDone">reset</span>
+      </div>
+      <p class="msg" id="r-msg" style="font-size:16px"></p>
+      <div class="tablewrap" style="max-height:45vh"><table>
+        <thead><tr><th data-t="time">Time</th><th data-t="from">From</th><th data-t="to">To</th></tr></thead>
+        <tbody id="r-list"></tbody>
+      </table></div>
+    </div>
+  </section>
+
   <!-- VERIFY -->
   <section class="tab" id="tab-verify" hidden>
     <div class="card">
@@ -353,7 +379,7 @@ const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ==
 
 // ---------- i18n ----------
 const T = {
-  en: { reader: 'Reader', start: 'Start', stop: 'Stop', modeNormal: 'Normal', modeBuffer: 'Buffer (fast)', tabScan: 'Scan', tab3d: '3D Position', tabWrite: 'Write Tag', tabAntenna: 'Antennas', tabNetwork: 'Network', tabEsp32: 'ESP32 update', tabVerify: 'Verify', vTitle: 'Verify tags against a list', vExpected: 'Tags needed per value', vHint: 'Matching ignores "-", spaces and upper/lower case. Start scanning and pass the baskets through the gate.', vStart: 'Start checking', vReset: 'Clear results', vNeed: 'Need', vFound: 'Found', vStatus: 'Status', vOk: 'Complete', vShort: 'Missing tags', vNone: 'Not found yet', vOver: 'Too many', vUnknown: 'Not in list', vAll: 'All',  otaTitle: 'ESP32 firmware update (over the wire, no USB)', otaHelp: 'Pick firmware.bin and press Update. Takes about 2-7 minutes. Keep the Pi and ESP32 powered. The old firmware keeps running if anything fails.', otaStart: 'Update ESP32', otaPick: 'Pick the firmware.bin file first', otaUploading: 'Uploading to the Pi...', otaSending: 'Sending to ESP32', otaDone: 'Done - ESP32 restarted with the new firmware', otaLeave: 'Updating - do not close this page or power off',
+  en: { reader: 'Reader', start: 'Start', stop: 'Stop', modeNormal: 'Normal', modeBuffer: 'Buffer (fast)', tabScan: 'Scan', tab3d: '3D Position', tabWrite: 'Write Tag', tabAntenna: 'Antennas', tabNetwork: 'Network', tabEsp32: 'ESP32 update', tabVerify: 'Verify', tabReset: 'Reset tags', rTitle: 'Reset tags (write a random EPC)', rHelp: 'Put tags on the antenna: each one gets a random EPC, so it counts as a blank tag again and the Excel writer can write it.', rWhich: 'Which tags', rOnlyText: 'Only tags with text (written before)', rAll: 'Every tag on the antenna', rWarn: 'Keep the power low - every matching tag the antenna can hear is reset.', rStart: 'Start reset', rDone: 'reset', rWaiting: 'Waiting for tags...', rFail: 'Reset failed, retrying', bRestart: 'Restart count', bConfirmRestart: 'Start writing this list again from the first value? (the list stays)',  vTitle: 'Verify tags against a list', vExpected: 'Tags needed per value', vHint: 'Matching ignores "-", spaces and upper/lower case. Start scanning and pass the baskets through the gate.', vStart: 'Start checking', vReset: 'Clear results', vNeed: 'Need', vFound: 'Found', vStatus: 'Status', vOk: 'Complete', vShort: 'Missing tags', vNone: 'Not found yet', vOver: 'Too many', vUnknown: 'Not in list', vAll: 'All',  otaTitle: 'ESP32 firmware update (over the wire, no USB)', otaHelp: 'Pick firmware.bin and press Update. Takes about 2-7 minutes. Keep the Pi and ESP32 powered. The old firmware keeps running if anything fails.', otaStart: 'Update ESP32', otaPick: 'Pick the firmware.bin file first', otaUploading: 'Uploading to the Pi...', otaSending: 'Sending to ESP32', otaDone: 'Done - ESP32 restarted with the new firmware', otaLeave: 'Updating - do not close this page or power off',
     allAnt: 'All antennas', values: 'values', tagsWord: 'tags', gateAuto: 'CH: follow ESP32', gateAll: 'All antennas', chOff: 'other channel', chNone: 'CH: all (no ESP32)', srcNormal: 'Normal log', srcBuffer: 'Buffer log', refresh: 'Refresh', clear: 'Clear', csv: 'Export CSV', time: 'Time', ant: 'Ant', count: 'Count', noData: 'No readings yet',
     near: 'Near', far: 'Far', hint3d: 'Drag = rotate · Right-drag / Shift = pan · Wheel / pinch = zoom · Double-click = reset', vTop: 'Top', vFront: 'Front', vSide: 'Side', nearest: 'Nearest first', window: 'Window', noTags3d: 'No tags - press Start',
     note3d: 'Position is an estimate from the RSSI at each antenna (stronger = closer). Set antenna positions in the Antennas tab.',
@@ -362,7 +388,7 @@ const T = {
     history: 'History', from: 'From', to: 'To', result: 'Result', antSettings: 'Antenna settings', enabled: 'On', power: 'Power (dBm)', applied: 'Reader now', setAll: 'Set all', apply: 'Apply', save: 'Save',
     antNote: 'Saved on the Pi (rfid-config.json) - survives refresh and reboot. "Reader now" = power the reader confirmed during the last scan. Positions/angles are for the 3D view: X = left/right, Y = real mounting height (floor to antenna centre), used for upper/lower level, Z = along the passage. Yaw (top view): 0 = facing +Z along the passage, 90 = facing right (+X), -90 = facing left. Tilt: + up, - down. Beam = antenna beam width (patch ~60-70).', yaw: 'Yaw °', tilt: 'Tilt °', beam: 'Beam °', showBeam: 'Beams', dirAB: 'Gate 1 → 2', dirBA: 'Gate 2 → 1', dirName: 'Gate 1 → 2 means', dirIn: 'IN', dirOut: 'OUT', dirNone: '-', levelSplit: 'Level split', showLevel: 'Levels', lvUp: 'Upper', lvDown: 'Lower', lvUnsure: 'Unsure', height: 'Height',
     scanning: 'Scanning', stopped: 'Stopped', detected: 'Tag detected', idle: 'No tag', tags: 'tags', pickTag: 'Pick a target tag first', working: 'Working...', saved: 'Saved' },
-  th: { reader: 'Reader', start: 'เริ่ม', stop: 'หยุด', modeNormal: 'ปกติ', modeBuffer: 'Buffer (เร็ว)', tabScan: 'สแกน', tab3d: 'ตำแหน่ง 3D', tabWrite: 'เขียนแท็ก', tabAntenna: 'เสา', tabNetwork: 'เครือข่าย', tabEsp32: 'อัปเดต ESP32', tabVerify: 'ตรวจสอบ', vTitle: 'ตรวจสอบแท็กเทียบกับรายการ', vExpected: 'ต้องมีกี่แท็กต่อค่า', vHint: 'เทียบแบบไม่สนขีด "-" ช่องว่าง และตัวเล็ก/ใหญ่ กดเริ่มตรวจแล้วให้ตะกร้าวิ่งผ่านเกต', vStart: 'เริ่มตรวจ', vReset: 'ล้างผล', vNeed: 'ต้องมี', vFound: 'เจอ', vStatus: 'สถานะ', vOk: 'ครบ', vShort: 'ขาด', vNone: 'ยังไม่เจอ', vOver: 'เกิน', vUnknown: 'ไม่อยู่ในรายการ', vAll: 'ทั้งหมด',  otaTitle: 'อัปเดตเฟิร์มแวร์ ESP32 (ผ่านสาย ไม่ต้องเสียบ USB)', otaHelp: 'เลือกไฟล์ firmware.bin แล้วกดอัปเดต ใช้เวลาประมาณ 2-7 นาที ห้ามปิดไฟ Pi/ESP32 ระหว่างอัปเดต ถ้าล้มเหลว ESP32 จะใช้เวอร์ชันเดิมต่อ', otaStart: 'อัปเดต ESP32', otaPick: 'เลือกไฟล์ firmware.bin ก่อน', otaUploading: 'กำลังอัปโหลดไฟล์ขึ้น Pi...', otaSending: 'กำลังส่งเข้า ESP32', otaDone: 'สำเร็จ - ESP32 รีสตาร์ทด้วยเวอร์ชันใหม่แล้ว', otaLeave: 'กำลังอัปเดต - ห้ามปิดไฟ',
+  th: { reader: 'Reader', start: 'เริ่ม', stop: 'หยุด', modeNormal: 'ปกติ', modeBuffer: 'Buffer (เร็ว)', tabScan: 'สแกน', tab3d: 'ตำแหน่ง 3D', tabWrite: 'เขียนแท็ก', tabAntenna: 'เสา', tabNetwork: 'เครือข่าย', tabEsp32: 'อัปเดต ESP32', tabVerify: 'ตรวจสอบ', tabReset: 'รีเซ็ตแท็ก', rTitle: 'รีเซ็ตแท็ก (เขียนค่าสุ่มทับ)', rHelp: 'วางแท็กบนเสา ระบบเขียนค่าสุ่มทับให้ทุกอัน แท็กจะกลายเป็นแท็กเปล่า แล้วตัวเขียนจาก Excel เขียนลงได้อีก', rWhich: 'รีเซ็ตแท็กไหน', rOnlyText: 'เฉพาะแท็กที่มีข้อความ (เคยเขียนรหัสไว้)', rAll: 'ทุกแท็กที่เสาอ่านเจอ', rWarn: 'ตั้งกำลังต่ำไว้ - ทุกแท็กที่เข้าเงื่อนไขและเสาอ่านถึงจะถูกรีเซ็ต', rStart: 'เริ่มรีเซ็ต', rDone: 'อันที่รีเซ็ตแล้ว', rWaiting: 'รอแท็ก...', rFail: 'รีเซ็ตไม่ผ่าน กำลังลองใหม่', bRestart: 'เริ่มนับใหม่', bConfirmRestart: 'เริ่มเขียนรายการนี้ใหม่ตั้งแต่ค่าแรก? (รายการยังอยู่)',  vTitle: 'ตรวจสอบแท็กเทียบกับรายการ', vExpected: 'ต้องมีกี่แท็กต่อค่า', vHint: 'เทียบแบบไม่สนขีด "-" ช่องว่าง และตัวเล็ก/ใหญ่ กดเริ่มตรวจแล้วให้ตะกร้าวิ่งผ่านเกต', vStart: 'เริ่มตรวจ', vReset: 'ล้างผล', vNeed: 'ต้องมี', vFound: 'เจอ', vStatus: 'สถานะ', vOk: 'ครบ', vShort: 'ขาด', vNone: 'ยังไม่เจอ', vOver: 'เกิน', vUnknown: 'ไม่อยู่ในรายการ', vAll: 'ทั้งหมด',  otaTitle: 'อัปเดตเฟิร์มแวร์ ESP32 (ผ่านสาย ไม่ต้องเสียบ USB)', otaHelp: 'เลือกไฟล์ firmware.bin แล้วกดอัปเดต ใช้เวลาประมาณ 2-7 นาที ห้ามปิดไฟ Pi/ESP32 ระหว่างอัปเดต ถ้าล้มเหลว ESP32 จะใช้เวอร์ชันเดิมต่อ', otaStart: 'อัปเดต ESP32', otaPick: 'เลือกไฟล์ firmware.bin ก่อน', otaUploading: 'กำลังอัปโหลดไฟล์ขึ้น Pi...', otaSending: 'กำลังส่งเข้า ESP32', otaDone: 'สำเร็จ - ESP32 รีสตาร์ทด้วยเวอร์ชันใหม่แล้ว', otaLeave: 'กำลังอัปเดต - ห้ามปิดไฟ',
     allAnt: 'ทุกเสา', values: 'ค่า', tagsWord: 'แท็ก', gateAuto: 'CH: ตาม ESP32', gateAll: 'ทุกเสา', chOff: 'ไม่ได้อยู่ CH นี้', chNone: 'CH: ทุกเสา (ไม่มี ESP32)', srcNormal: 'Log ปกติ', srcBuffer: 'Log Buffer', refresh: 'รีเฟรช', clear: 'ล้าง', csv: 'ดาวน์โหลด CSV', time: 'เวลา', ant: 'เสา', count: 'จำนวน', noData: 'ยังไม่มีข้อมูล',
     near: 'ใกล้', far: 'ไกล', hint3d: 'ลาก = หมุน · คลิกขวาลาก / Shift = เลื่อน · ล้อเมาส์ / 2 นิ้ว = ซูม · ดับเบิลคลิก = รีเซ็ต', vTop: 'บน', vFront: 'หน้า', vSide: 'ข้าง', nearest: 'ใกล้สุดก่อน', window: 'ช่วงเวลา', noTags3d: 'ยังไม่มีแท็ก - กดเริ่ม',
     note3d: 'ตำแหน่งเป็นค่าประมาณจาก RSSI ของแต่ละเสา (แรง = ใกล้) ตั้งตำแหน่งเสาได้ที่แท็บ "เสา"',
@@ -1096,6 +1122,10 @@ $('b-load').onclick = () => {
 };
 $('b-copies').onchange = () => { B.copies = Math.max(1, Math.min(10, Number($('b-copies').value) || 2)); bSave(); bRender(); };
 $('b-nodash').onchange = () => { B.noDash = $('b-nodash').checked; bSave(); bRender(); };
+$('b-restart').onclick = () => {
+  if (!B.list.length || !confirm(t('bConfirmRestart'))) return;
+  bStop(); B.list.forEach((x) => { x.w = []; }); B.idx = 0; bSave(); bRender(); msg($('b-msg'), '');
+};
 $('b-clear').onclick = () => { if (!B.list.length || confirm(t('bConfirmClear'))) { bStop(); B.list = []; B.idx = 0; bSave(); bRender(); msg($('b-msg'), ''); } };
 $('b-csv').onclick = () => {
   const lines = ['value,written_as,tag_no,old_epc,new_epc,time'];
@@ -1227,6 +1257,51 @@ async function bLoop() {
 }
 bLoadState();
 bRender();
+
+
+// ---------- reset tags (random EPC) ----------
+const R = { running: false, done: new Set(), count: 0 };
+function randomEpc() {
+  // 96-bit, starts with E2 so it never decodes as text -> counts as a blank tag
+  const b = new Uint8Array(10);
+  crypto.getRandomValues(b);
+  return 'E200' + [...b].map((x) => x.toString(16).toUpperCase().padStart(2, '0')).join('');
+}
+function rRender() {
+  $('r-start').disabled = R.running; $('r-stop').disabled = !R.running;
+  $('r-count').textContent = R.count;
+}
+$('r-stop').onclick = () => { R.running = false; rRender(); };
+$('r-start').onclick = async () => {
+  R.running = true; rRender(); beep(900, 60);
+  if (state && state.scanning) { try { await api('/api/scan-control', { action: 'stop' }); } catch {} }
+  while (R.running) {
+    const ant = Number($('r-ant').value), power = Number($('r-power').value);
+    let seen = [];
+    try { seen = (await api('/api/tag/probe', { antenna: ant, power, rounds: 2 })).seen || []; }
+    catch (e) { msg($('r-msg'), e.message, 'bad'); await sleep(1000); continue; }
+    if (!R.running) break;
+    const todo = seen.filter((tg) => !R.done.has(tg.epc) && ($('r-mode').value === 'all' || tg.text || hexToText(tg.epc)));
+    if (!todo.length) { msg($('r-msg'), t('rWaiting')); await sleep(250); continue; }
+    for (const tg of todo) {
+      if (!R.running) break;
+      const fresh = randomEpc();
+      let r;
+      try { r = await api('/api/tag/write', { antenna: ant, power, target: tg.epc, mem: 'epc', data: fresh, password: '00000000', rounds: 1 }); }
+      catch (e) { r = { ok: false, message: e.message }; }
+      if (r.ok) {
+        R.done.add(fresh); R.count++;
+        beep(1400, 60);
+        msg($('r-msg'), `✓ ${tg.text || hexToText(tg.epc) || tg.epc} → ${fresh}`, 'ok');
+        $('r-list').insertAdjacentHTML('afterbegin', `<tr><td>${new Date().toLocaleTimeString()}</td><td class="mono">${epcHtml(tg.epc, tg.text)}</td><td class="mono">${fresh}</td></tr>`);
+      } else {
+        msg($('r-msg'), `${t('rFail')}: ${r.message}`, 'bad'); beep(300, 150);
+      }
+      rRender();
+    }
+  }
+  rRender();
+};
 
 // ---------- verify against a list ----------
 const V = { list: [], expected: 2, filter: 'all', data: { tags: [] }, prev: {}, seenUnknown: new Set() };

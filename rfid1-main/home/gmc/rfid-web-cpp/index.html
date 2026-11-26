@@ -329,8 +329,13 @@
         <button id="v-stop" class="btn danger" data-t="stop">Stop</button>
         <button id="v-reset" class="btn" data-t="vReset">Clear results</button>
         <span class="spacer"></span>
+        <label class="row muted"><input type="checkbox" id="v-follow" checked> <span data-t="vFollow">Follow latest</span></label>
         <label class="row muted"><input type="checkbox" id="v-sound" checked> <span data-t="bSound">Beep</span></label>
         <span class="muted" id="v-time"></span>
+      </div>
+      <div id="v-latest" style="margin-top:14px;border:2px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px">
+        <div style="flex:1;min-width:200px"><div class="muted" data-t="vLatest">Latest tag through the gate</div><div id="v-latest-val" class="mono" style="font-size:28px;font-weight:800;word-break:break-all">-</div></div>
+        <div id="v-latest-st" style="text-align:right"></div>
       </div>
       <div id="v-tiles" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:14px 0"></div>
       <div class="tablewrap" style="max-height:55vh"><table>
@@ -379,7 +384,7 @@ const store = { get(k, d) { try { const v = localStorage.getItem(k); return v ==
 
 // ---------- i18n ----------
 const T = {
-  en: { reader: 'Reader', start: 'Start', stop: 'Stop', modeNormal: 'Normal', modeBuffer: 'Buffer (fast)', tabScan: 'Scan', tab3d: '3D Position', tabWrite: 'Write Tag', tabAntenna: 'Antennas', tabNetwork: 'Network', tabEsp32: 'ESP32 update', tabVerify: 'Verify', tabReset: 'Reset tags', rTitle: 'Reset tags (write a random EPC)', rHelp: 'Put tags on the antenna: each one gets a random EPC, so it counts as a blank tag again and the Excel writer can write it.', rWhich: 'Which tags', rOnlyText: 'Only tags with text (written before)', rAll: 'Every tag on the antenna', rWarn: 'Keep the power low - every matching tag the antenna can hear is reset.', rStart: 'Start reset', rDone: 'reset', rWaiting: 'Waiting for tags...', rFail: 'Reset failed, retrying', bRestart: 'Restart count', bConfirmRestart: 'Start writing this list again from the first value? (the list stays)',  vTitle: 'Verify tags against a list', vExpected: 'Tags needed per value', vHint: 'Matching ignores "-", spaces and upper/lower case. Start scanning and pass the baskets through the gate.', vStart: 'Start checking', vReset: 'Clear results', vNeed: 'Need', vFound: 'Found', vStatus: 'Status', vOk: 'Complete', vShort: 'Missing tags', vNone: 'Not found yet', vOver: 'Too many', vUnknown: 'Not in list', vAll: 'All',  otaTitle: 'ESP32 firmware update (over the wire, no USB)', otaHelp: 'Pick firmware.bin and press Update. Takes about 2-7 minutes. Keep the Pi and ESP32 powered. The old firmware keeps running if anything fails.', otaStart: 'Update ESP32', otaPick: 'Pick the firmware.bin file first', otaUploading: 'Uploading to the Pi...', otaSending: 'Sending to ESP32', otaDone: 'Done - ESP32 restarted with the new firmware', otaLeave: 'Updating - do not close this page or power off',
+  en: { reader: 'Reader', start: 'Start', stop: 'Stop', modeNormal: 'Normal', modeBuffer: 'Buffer (fast)', tabScan: 'Scan', tab3d: '3D Position', tabWrite: 'Write Tag', tabAntenna: 'Antennas', tabNetwork: 'Network', tabEsp32: 'ESP32 update', tabVerify: 'Verify', tabReset: 'Reset tags', rTitle: 'Reset tags (write a random EPC)', rHelp: 'Put tags on the antenna: each one gets a random EPC, so it counts as a blank tag again and the Excel writer can write it.', rWhich: 'Which tags', rOnlyText: 'Only tags with text (written before)', rAll: 'Every tag on the antenna', rWarn: 'Keep the power low - every matching tag the antenna can hear is reset.', rStart: 'Start reset', rDone: 'reset', rWaiting: 'Waiting for tags...', rFail: 'Reset failed, retrying', bRestart: 'Restart count', bConfirmRestart: 'Start writing this list again from the first value? (the list stays)',  vTitle: 'Verify tags against a list', vExpected: 'Tags needed per value', vHint: 'Matching ignores "-", spaces and upper/lower case. Start scanning and pass the baskets through the gate.', vStart: 'Start checking', vReset: 'Clear results', vNeed: 'Need', vFound: 'Found', vStatus: 'Status', vOk: 'Complete', vShort: 'Missing tags', vNone: 'Not found yet', vOver: 'Too many', vUnknown: 'Not in list', vAll: 'All', vFollow: 'Follow latest', vLatest: 'Latest tag through the gate', vAgo: 's ago', vConfirmLoad: 'New list loaded. Also clear the results counted so far?',  otaTitle: 'ESP32 firmware update (over the wire, no USB)', otaHelp: 'Pick firmware.bin and press Update. Takes about 2-7 minutes. Keep the Pi and ESP32 powered. The old firmware keeps running if anything fails.', otaStart: 'Update ESP32', otaPick: 'Pick the firmware.bin file first', otaUploading: 'Uploading to the Pi...', otaSending: 'Sending to ESP32', otaDone: 'Done - ESP32 restarted with the new firmware', otaLeave: 'Updating - do not close this page or power off',
     allAnt: 'All antennas', values: 'values', tagsWord: 'tags', gateAuto: 'CH: follow ESP32', gateAll: 'All antennas', chOff: 'other channel', chNone: 'CH: all (no ESP32)', srcNormal: 'Normal log', srcBuffer: 'Buffer log', refresh: 'Refresh', clear: 'Clear', csv: 'Export CSV', time: 'Time', ant: 'Ant', count: 'Count', noData: 'No readings yet',
     near: 'Near', far: 'Far', hint3d: 'Drag = rotate · Right-drag / Shift = pan · Wheel / pinch = zoom · Double-click = reset', vTop: 'Top', vFront: 'Front', vSide: 'Side', nearest: 'Nearest first', window: 'Window', noTags3d: 'No tags - press Start',
     note3d: 'Position is an estimate from the RSSI at each antenna (stronger = closer). Set antenna positions in the Antennas tab.',
@@ -388,7 +393,7 @@ const T = {
     history: 'History', from: 'From', to: 'To', result: 'Result', antSettings: 'Antenna settings', enabled: 'On', power: 'Power (dBm)', applied: 'Reader now', setAll: 'Set all', apply: 'Apply', save: 'Save',
     antNote: 'Saved on the Pi (rfid-config.json) - survives refresh and reboot. "Reader now" = power the reader confirmed during the last scan. Positions/angles are for the 3D view: X = left/right, Y = real mounting height (floor to antenna centre), used for upper/lower level, Z = along the passage. Yaw (top view): 0 = facing +Z along the passage, 90 = facing right (+X), -90 = facing left. Tilt: + up, - down. Beam = antenna beam width (patch ~60-70).', yaw: 'Yaw °', tilt: 'Tilt °', beam: 'Beam °', showBeam: 'Beams', dirAB: 'Gate 1 → 2', dirBA: 'Gate 2 → 1', dirName: 'Gate 1 → 2 means', dirIn: 'IN', dirOut: 'OUT', dirNone: '-', levelSplit: 'Level split', showLevel: 'Levels', lvUp: 'Upper', lvDown: 'Lower', lvUnsure: 'Unsure', height: 'Height',
     scanning: 'Scanning', stopped: 'Stopped', detected: 'Tag detected', idle: 'No tag', tags: 'tags', pickTag: 'Pick a target tag first', working: 'Working...', saved: 'Saved' },
-  th: { reader: 'Reader', start: 'เริ่ม', stop: 'หยุด', modeNormal: 'ปกติ', modeBuffer: 'Buffer (เร็ว)', tabScan: 'สแกน', tab3d: 'ตำแหน่ง 3D', tabWrite: 'เขียนแท็ก', tabAntenna: 'เสา', tabNetwork: 'เครือข่าย', tabEsp32: 'อัปเดต ESP32', tabVerify: 'ตรวจสอบ', tabReset: 'รีเซ็ตแท็ก', rTitle: 'รีเซ็ตแท็ก (เขียนค่าสุ่มทับ)', rHelp: 'วางแท็กบนเสา ระบบเขียนค่าสุ่มทับให้ทุกอัน แท็กจะกลายเป็นแท็กเปล่า แล้วตัวเขียนจาก Excel เขียนลงได้อีก', rWhich: 'รีเซ็ตแท็กไหน', rOnlyText: 'เฉพาะแท็กที่มีข้อความ (เคยเขียนรหัสไว้)', rAll: 'ทุกแท็กที่เสาอ่านเจอ', rWarn: 'ตั้งกำลังต่ำไว้ - ทุกแท็กที่เข้าเงื่อนไขและเสาอ่านถึงจะถูกรีเซ็ต', rStart: 'เริ่มรีเซ็ต', rDone: 'อันที่รีเซ็ตแล้ว', rWaiting: 'รอแท็ก...', rFail: 'รีเซ็ตไม่ผ่าน กำลังลองใหม่', bRestart: 'เริ่มนับใหม่', bConfirmRestart: 'เริ่มเขียนรายการนี้ใหม่ตั้งแต่ค่าแรก? (รายการยังอยู่)',  vTitle: 'ตรวจสอบแท็กเทียบกับรายการ', vExpected: 'ต้องมีกี่แท็กต่อค่า', vHint: 'เทียบแบบไม่สนขีด "-" ช่องว่าง และตัวเล็ก/ใหญ่ กดเริ่มตรวจแล้วให้ตะกร้าวิ่งผ่านเกต', vStart: 'เริ่มตรวจ', vReset: 'ล้างผล', vNeed: 'ต้องมี', vFound: 'เจอ', vStatus: 'สถานะ', vOk: 'ครบ', vShort: 'ขาด', vNone: 'ยังไม่เจอ', vOver: 'เกิน', vUnknown: 'ไม่อยู่ในรายการ', vAll: 'ทั้งหมด',  otaTitle: 'อัปเดตเฟิร์มแวร์ ESP32 (ผ่านสาย ไม่ต้องเสียบ USB)', otaHelp: 'เลือกไฟล์ firmware.bin แล้วกดอัปเดต ใช้เวลาประมาณ 2-7 นาที ห้ามปิดไฟ Pi/ESP32 ระหว่างอัปเดต ถ้าล้มเหลว ESP32 จะใช้เวอร์ชันเดิมต่อ', otaStart: 'อัปเดต ESP32', otaPick: 'เลือกไฟล์ firmware.bin ก่อน', otaUploading: 'กำลังอัปโหลดไฟล์ขึ้น Pi...', otaSending: 'กำลังส่งเข้า ESP32', otaDone: 'สำเร็จ - ESP32 รีสตาร์ทด้วยเวอร์ชันใหม่แล้ว', otaLeave: 'กำลังอัปเดต - ห้ามปิดไฟ',
+  th: { reader: 'Reader', start: 'เริ่ม', stop: 'หยุด', modeNormal: 'ปกติ', modeBuffer: 'Buffer (เร็ว)', tabScan: 'สแกน', tab3d: 'ตำแหน่ง 3D', tabWrite: 'เขียนแท็ก', tabAntenna: 'เสา', tabNetwork: 'เครือข่าย', tabEsp32: 'อัปเดต ESP32', tabVerify: 'ตรวจสอบ', tabReset: 'รีเซ็ตแท็ก', rTitle: 'รีเซ็ตแท็ก (เขียนค่าสุ่มทับ)', rHelp: 'วางแท็กบนเสา ระบบเขียนค่าสุ่มทับให้ทุกอัน แท็กจะกลายเป็นแท็กเปล่า แล้วตัวเขียนจาก Excel เขียนลงได้อีก', rWhich: 'รีเซ็ตแท็กไหน', rOnlyText: 'เฉพาะแท็กที่มีข้อความ (เคยเขียนรหัสไว้)', rAll: 'ทุกแท็กที่เสาอ่านเจอ', rWarn: 'ตั้งกำลังต่ำไว้ - ทุกแท็กที่เข้าเงื่อนไขและเสาอ่านถึงจะถูกรีเซ็ต', rStart: 'เริ่มรีเซ็ต', rDone: 'อันที่รีเซ็ตแล้ว', rWaiting: 'รอแท็ก...', rFail: 'รีเซ็ตไม่ผ่าน กำลังลองใหม่', bRestart: 'เริ่มนับใหม่', bConfirmRestart: 'เริ่มเขียนรายการนี้ใหม่ตั้งแต่ค่าแรก? (รายการยังอยู่)',  vTitle: 'ตรวจสอบแท็กเทียบกับรายการ', vExpected: 'ต้องมีกี่แท็กต่อค่า', vHint: 'เทียบแบบไม่สนขีด "-" ช่องว่าง และตัวเล็ก/ใหญ่ กดเริ่มตรวจแล้วให้ตะกร้าวิ่งผ่านเกต', vStart: 'เริ่มตรวจ', vReset: 'ล้างผล', vNeed: 'ต้องมี', vFound: 'เจอ', vStatus: 'สถานะ', vOk: 'ครบ', vShort: 'ขาด', vNone: 'ยังไม่เจอ', vOver: 'เกิน', vUnknown: 'ไม่อยู่ในรายการ', vAll: 'ทั้งหมด', vFollow: 'เลื่อนตามค่าล่าสุด', vLatest: 'แท็กล่าสุดที่ผ่านเกต', vAgo: 'วินาทีที่แล้ว', vConfirmLoad: 'โหลดรายการใหม่แล้ว ต้องการล้างผลที่ตรวจไว้ก่อนหน้าด้วยไหม?',  otaTitle: 'อัปเดตเฟิร์มแวร์ ESP32 (ผ่านสาย ไม่ต้องเสียบ USB)', otaHelp: 'เลือกไฟล์ firmware.bin แล้วกดอัปเดต ใช้เวลาประมาณ 2-7 นาที ห้ามปิดไฟ Pi/ESP32 ระหว่างอัปเดต ถ้าล้มเหลว ESP32 จะใช้เวอร์ชันเดิมต่อ', otaStart: 'อัปเดต ESP32', otaPick: 'เลือกไฟล์ firmware.bin ก่อน', otaUploading: 'กำลังอัปโหลดไฟล์ขึ้น Pi...', otaSending: 'กำลังส่งเข้า ESP32', otaDone: 'สำเร็จ - ESP32 รีสตาร์ทด้วยเวอร์ชันใหม่แล้ว', otaLeave: 'กำลังอัปเดต - ห้ามปิดไฟ',
     allAnt: 'ทุกเสา', values: 'ค่า', tagsWord: 'แท็ก', gateAuto: 'CH: ตาม ESP32', gateAll: 'ทุกเสา', chOff: 'ไม่ได้อยู่ CH นี้', chNone: 'CH: ทุกเสา (ไม่มี ESP32)', srcNormal: 'Log ปกติ', srcBuffer: 'Log Buffer', refresh: 'รีเฟรช', clear: 'ล้าง', csv: 'ดาวน์โหลด CSV', time: 'เวลา', ant: 'เสา', count: 'จำนวน', noData: 'ยังไม่มีข้อมูล',
     near: 'ใกล้', far: 'ไกล', hint3d: 'ลาก = หมุน · คลิกขวาลาก / Shift = เลื่อน · ล้อเมาส์ / 2 นิ้ว = ซูม · ดับเบิลคลิก = รีเซ็ต', vTop: 'บน', vFront: 'หน้า', vSide: 'ข้าง', nearest: 'ใกล้สุดก่อน', window: 'ช่วงเวลา', noTags3d: 'ยังไม่มีแท็ก - กดเริ่ม',
     note3d: 'ตำแหน่งเป็นค่าประมาณจาก RSSI ของแต่ละเสา (แรง = ใกล้) ตั้งตำแหน่งเสาได้ที่แท็บ "เสา"',
@@ -1321,7 +1326,8 @@ $('v-load').onclick = () => {
   const values = [...new Set(rows.map((r) => (r[col] || '').trim()).filter((v) => v))];
   if (!values.length) return;
   V.list = values; V.expected = Math.max(1, Number($('v-expected').value) || 2); V.prev = {};
-  vSave(); vRender();
+  vSave();
+  if ((V.data.tags || []).length && confirm(t('vConfirmLoad'))) $('v-reset').onclick(); else vRender();
 };
 $('v-expected').onchange = () => { V.expected = Math.max(1, Number($('v-expected').value) || 2); vSave(); vRender(); };
 // group what the reader saw by label -> {count, epcs}
@@ -1330,8 +1336,8 @@ function vCounts() {
   for (const tg of V.data.tags || []) {
     const label = tg.text || hexToText(tg.epc) || tg.epc;
     const k = normLabel(label);
-    const e = m.get(k) || { label, count: 0, epcs: [] };
-    e.count += tg.copies; e.epcs.push(tg.epc);
+    const e = m.get(k) || { label, count: 0, epcs: [], last: 0 };
+    e.count += tg.copies; e.epcs.push(tg.epc); e.last = Math.max(e.last, tg.last || 0);
     m.set(k, e);
   }
   return m;
@@ -1345,11 +1351,15 @@ function vRows() {
   const rows = V.list.map((v, i) => {
     const c = counts.get(normLabel(v));
     const found = c ? c.count : 0;
-    return { i: i + 1, v, found, st: vStatus(found), epcs: c ? c.epcs : [] };
+    return { i: i + 1, v, found, st: vStatus(found), epcs: c ? c.epcs : [], last: c ? c.last : 0 };
   });
-  const unknown = [...counts.entries()].filter(([k]) => !listKeys.has(k)).map(([, c]) => ({ i: '', v: c.label, found: c.count, st: 'unknown', epcs: c.epcs }));
+  const unknown = [...counts.entries()].filter(([k]) => !listKeys.has(k)).map(([, c]) => ({ i: '', v: c.label, found: c.count, st: 'unknown', epcs: c.epcs, last: c.last }));
   return { rows, unknown };
 }
+let vScrollPauseUntil = 0, vLastScrolledKey = '';
+['wheel', 'touchstart', 'mousedown'].forEach((ev) => document.addEventListener(ev, (e) => {
+  if (e.target.closest && e.target.closest('#v-panel .tablewrap')) vScrollPauseUntil = Date.now() + 6000;
+}, { passive: true }));
 function vRender() {
   $('v-panel').hidden = !V.list.length;
   $('v-expected').value = V.expected;
@@ -1364,11 +1374,27 @@ function vRender() {
     <div class="muted" style="font-size:12px">${t(k === 'all' ? 'vAll' : V_LABEL[k])}</div><div style="font-size:26px;font-weight:800;color:${k === 'all' ? 'inherit' : V_COLORS[k]}">${c}</div></button>`).join('');
   document.querySelectorAll('[data-vf]').forEach((b) => b.onclick = () => { V.filter = b.dataset.vf; vRender(); });
   let show = V.filter === 'all' ? rows.concat(unknown) : V.filter === 'unknown' ? unknown : rows.filter((r) => r.st === V.filter);
-  $('v-list').innerHTML = show.slice(0, 1000).map((r) => `<tr>
+  // the value that most recently went through the gate
+  const latest = rows.concat(unknown).reduce((a, r) => (r.last > (a ? a.last : 0) ? r : a), null);
+  if (latest) {
+    const ago = Math.max(0, Math.round(((V.data.now || Date.now()) - latest.last) / 1000));
+    $('v-latest-val').textContent = latest.v;
+    $('v-latest-st').innerHTML = `<span class="tag-a" style="width:auto;padding:2px 12px;font-size:18px;background:${V_COLORS[latest.st]}">${t(V_LABEL[latest.st])}</span>
+      <div style="font-size:20px;font-weight:800;margin-top:4px">${latest.found}${latest.st === 'unknown' ? '' : ' / ' + V.expected}</div><div class="muted">${ago} ${t('vAgo')}</div>`;
+    $('v-latest').style.borderColor = V_COLORS[latest.st];
+  } else { $('v-latest-val').textContent = '-'; $('v-latest-st').innerHTML = ''; $('v-latest').style.borderColor = 'var(--line)'; }
+  const latestKey = latest ? normLabel(latest.v) : '';
+  $('v-list').innerHTML = show.slice(0, 1000).map((r) => `<tr${normLabel(r.v) === latestKey ? ' id="v-latest-row" style="background:color-mix(in srgb, var(--accent) 18%, transparent);font-weight:700"' : ''}>
     <td>${r.i}</td><td class="mono"><b>${esc(r.v)}</b></td><td>${r.st === 'unknown' ? '-' : V.expected}</td>
     <td style="font-weight:700">${r.found}</td>
     <td><span class="tag-a" style="width:auto;padding:0 8px;background:${V_COLORS[r.st]}">${t(V_LABEL[r.st])}</span></td>
     <td class="mono muted" style="font-size:11px">${r.epcs.map(esc).join('<br>')}</td></tr>`).join('') || `<tr><td colspan="6" class="muted">-</td></tr>`;
+  // keep the latest row in view (inside the table box), unless the user is scrolling it by hand
+  const row = $('v-latest-row'), box = $('v-list').closest('.tablewrap');
+  if (row && box && $('v-follow').checked && Date.now() > vScrollPauseUntil && latestKey !== vLastScrolledKey) {
+    box.scrollTop = Math.max(0, row.offsetTop - 2 * row.offsetHeight - 40);  // near the top, under the header
+    vLastScrolledKey = latestKey;
+  }
   const secs = V.data.start ? Math.round((V.data.now - V.data.start) / 1000) : 0;
   $('v-time').textContent = V.data.start ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : '';
 }
@@ -1380,8 +1406,8 @@ async function vPoll() {
 }
 $('v-start').onclick = async () => {
   try {
-    await api('/api/verify-clear', {});
-    V.prev = {}; V.seenUnknown = new Set();
+    // continue counting; results are only cleared by "Clear results" (or a new list)
+    if (!V.data.start && !(V.data.tags || []).length) await api('/api/verify-clear', {});
     await api('/api/scan-control', { action: 'start', mode: 'continuous' });
   } catch (e) { alert(e.message); }
   pollState();

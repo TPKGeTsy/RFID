@@ -916,6 +916,7 @@ struct TagHit {
     int antenna = 0;
     std::string epc;
     int rssi = 0;
+    int count = 1;  // tags answering with this EPC in one round (identical EPCs = several tags)
 };
 
 // Parses one inventory response frame. Returns the status byte.
@@ -1150,12 +1151,17 @@ public:
         const int power = job.power >= 0 ? job.power : cfg.writePower;
         setPower(power);
 
-        // 1) See which tags are in front of the chosen antenna (3 rounds).
+        // 1) See which tags are in front of the chosen antenna. count = how
+        //    many tags answer with that EPC within one round (max over rounds).
         std::map<std::string, TagHit> seen;
         for (int round = 0; round < job.rounds; ++round) {
+            std::map<std::string, int> inRound;
             for (const auto& hit : inventory(job.antenna, 600)) {
+                const int n = ++inRound[hit.epc];
                 auto it = seen.find(hit.epc);
-                if (it == seen.end() || hit.rssi > it->second.rssi) seen[hit.epc] = hit;
+                if (it == seen.end()) { seen[hit.epc] = hit; it = seen.find(hit.epc); }
+                else if (hit.rssi > it->second.rssi) it->second.rssi = hit.rssi;
+                it->second.count = std::max(it->second.count, n);
             }
         }
         for (const auto& kv : seen) result.seen.push_back(kv.second);
@@ -1240,20 +1246,32 @@ public:
                 return result;
             }
 
-            // EPC: verify by inventory - the tag must now answer with the new EPC.
-            bool newSeen = false, oldSeen = false;
-            for (int round = 0; round < 3 && !newSeen; ++round) {
-                for (const auto& hit : inventory(job.antenna, 600)) {
-                    if (hit.epc == newEpc) newSeen = true;
-                    if (hit.epc == target) oldSeen = true;
-                }
+            // EPC: the tag itself acknowledged the write -> done.
+            if (writeOk) {
+                result.ok = true;
+                result.message = "written (tag ACK): " + target + " -> " + newEpc;
+                return result;
             }
-            if (newSeen) {
+            // No ACK (reply lost or error): only call it written if MORE tags now
+            // answer with the new EPC than before. Just "new EPC is on the antenna"
+            // is not enough - the other tag of a pair may already carry it.
+            const int newBefore = seen.count(newEpc) ? seen[newEpc].count : 0;
+            int newAfter = 0, oldAfter = 0;
+            for (int round = 0; round < 3 && newAfter <= newBefore; ++round) {
+                int n = 0, o = 0;
+                for (const auto& hit : inventory(job.antenna, 600)) {
+                    if (hit.epc == newEpc) ++n;
+                    if (hit.epc == target) ++o;
+                }
+                newAfter = std::max(newAfter, n);
+                oldAfter = std::max(oldAfter, o);
+            }
+            if (newAfter > newBefore) {
                 result.ok = true;
                 result.message = "written and verified: " + target + " -> " + newEpc;
                 return result;
             }
-            if (!oldSeen) {
+            if (oldAfter == 0) {
                 result.message = "tag left the field during write (" + lastError + ")";
                 return result;
             }
@@ -1625,7 +1643,7 @@ std::string runTagJob(const std::shared_ptr<TagJob>& job, int& httpStatus) {
     if (!result.readBack.empty()) out << ",\"read_back\":\"" << result.readBack << "\"";
     out << ",\"seen\":[";
     for (size_t i = 0; i < result.seen.size(); ++i)
-        out << (i ? "," : "") << "{\"epc\":\"" << result.seen[i].epc << "\",\"text\":\"" << jsonEscape(epcText(result.seen[i].epc)) << "\",\"rssi\":" << result.seen[i].rssi << "}";
+        out << (i ? "," : "") << "{\"epc\":\"" << result.seen[i].epc << "\",\"text\":\"" << jsonEscape(epcText(result.seen[i].epc)) << "\",\"count\":" << result.seen[i].count << ",\"rssi\":" << result.seen[i].rssi << "}";
     out << "]}";
     return out.str();
 }

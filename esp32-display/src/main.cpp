@@ -81,8 +81,13 @@ constexpr uint32_t kClearHoldMs = 1500;
 constexpr size_t kMaxExportEntries = 512;
 // BLE HID pacing. Typing faster than the BLE link delivers reports drops
 // key-up/shift reports on the PC: lost letters, wrong case, stuck keys.
-constexpr uint32_t kKeyDelayMs = 20;   // after every key
-constexpr uint32_t kLineDelayMs = 60;  // after every Enter
+// Each key = separate press and release reports, each followed by a pause.
+// A BLE notify that hits a busy link is dropped without retry: a lost
+// press = missing letter, a lost release = the next identical letter or
+// the Enter does not register. Slower here = nothing lost.
+constexpr uint32_t kPressHoldMs = 15;  // press -> release
+constexpr uint32_t kKeyDelayMs = 30;   // after every release
+constexpr uint32_t kLineDelayMs = 120; // after every Enter
 constexpr uint32_t kColumnDelayMs = 0; // extra pause after each line typed over the BLE keyboard (0 = as fast as the BLE pacing allows)
 
 BleKeyboard gBleKeyboard(kBleKeyboardName, "LilyGo", 100);
@@ -613,6 +618,23 @@ void exportYield() {
   }
 }
 
+bool needsShift(uint8_t c) {
+  return (c >= 'A' && c <= 'Z') || strchr("!@#$%^&*()_+{}|:\"<>?~", c) != nullptr;
+}
+
+void tapKey(uint8_t key) {
+  // Shift goes down in its own report first: a report that adds shift and
+  // the key at once is sometimes read as the key only, or not at all.
+  if (key < 128 && needsShift(key)) {
+    gBleKeyboard.press(KEY_LEFT_SHIFT);
+    delay(kPressHoldMs);
+  }
+  gBleKeyboard.press(key);
+  delay(kPressHoldMs);
+  gBleKeyboard.releaseAll();  // releaseAll = one "nothing held" report, also clears a stuck key
+  delay(kKeyDelayMs);
+}
+
 void typeCharByChar(const String &text) {
   for (size_t i = 0; i < text.length() && !gExportAborted; ++i) {
     if (text[i] == '\n') {
@@ -621,13 +643,11 @@ void typeCharByChar(const String &text) {
       // report is what makes Windows auto-repeat Enter forever.
       gBleKeyboard.releaseAll();
       delay(kKeyDelayMs);
-      gBleKeyboard.write(KEY_RETURN);
-      delay(kKeyDelayMs);
+      tapKey(KEY_RETURN);
       gBleKeyboard.releaseAll();
       delay(kLineDelayMs);
     } else {
-      gBleKeyboard.write(static_cast<uint8_t>(text[i]));
-      delay(kKeyDelayMs);
+      tapKey(static_cast<uint8_t>(text[i]));
     }
     // This runs with gTypingInProgress already set by the caller, so any
     // scan_result read here queues into gPendingLiveRows instead of typing
@@ -1008,6 +1028,7 @@ void setup() {
   gScreen.setSwapBytes(true);
 
   gBleKeyboard.begin();
+  gBleKeyboard.setDelay(10);  // pause after every HID report the library sends
   // Default HW RX buffer is 256 bytes, which a several-second BLE-keyboard
   // export easily outlasts even with the mid-type draining above - a bigger
   // buffer gives that draining more slack before bytes actually get lost.

@@ -728,14 +728,22 @@ void pollExportButton() {
     return;
   }
 
+  if (!gBleKeyboard.isConnected()) {
+    // Nothing would reach the PC: say so and keep the log for the next try
+    // (this used to report "Exported" and drop the rows).
+    gStatusMessage = "PC keyboard NOT linked - pair RFID-Scanner";
+    Serial.println("[EXPORT] refused: BLE keyboard not connected");
+    gStatusMessageUntilMs = now + kStatusMessageMs * 2;
+    gScreenDirty = true;
+    return;
+  }
+
   sendScanControl("export");
   clearTyped();
   gLiveExportActive = true;
 
   size_t exported = gExportLogSize;
-  if (gBleKeyboard.isConnected()) {
-    typeLogOverBleKeyboard();
-  }
+  typeLogOverBleKeyboard();
 
   if (gExportAborted) {
     // Cancelled with red: keep the log so the rest can be exported again.

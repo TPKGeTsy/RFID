@@ -41,6 +41,7 @@
 #include <memory>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -488,6 +489,82 @@ bool applyScanControl(const std::string& action, const std::string& mode) {
     }
     queueEsp32Status(scanEnabled);
     return true;
+}
+
+// ------------------------------------------------------------- filter ------
+// Optional list of labels (from Excel). When on, only tags whose text is in
+// the list are logged, shown and sent to the ESP32 (so BLE types only those).
+// Verify keeps counting everything. Saved to rfid-filter.txt: first line
+// "on"/"off", then one value per line.
+const std::string FilterPath = envOr("RFID_FILTER", WebRoot + "/rfid-filter.txt");
+std::mutex filterMutex;
+bool filterOn = false;
+std::vector<std::string> filterValues;
+std::set<std::string> filterSet;  // normalised
+
+std::string normLabel(const std::string& s) {
+    std::string out;
+    for (const char c : s) {
+        if (c == '-' || std::isspace(static_cast<unsigned char>(c))) continue;
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+bool filterPasses(const std::string& epc) {
+    std::lock_guard<std::mutex> lock(filterMutex);
+    if (!filterOn || filterSet.empty()) return true;
+    const std::string text = epcText(epc);
+    return !text.empty() && filterSet.count(normLabel(text)) > 0;
+}
+
+void setFilterLocked(bool on, const std::vector<std::string>& values) {
+    filterOn = on;
+    filterValues.clear();
+    filterSet.clear();
+    for (const auto& v : values) {
+        const std::string n = normLabel(v);
+        if (n.empty() || filterSet.count(n)) continue;
+        filterSet.insert(n);
+        filterValues.push_back(v);
+    }
+}
+
+bool saveFilterLocked() {
+    const std::string tmp = FilterPath + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out) return false;
+        out << (filterOn ? "on" : "off") << "\n";
+        for (const auto& v : filterValues) out << v << "\n";
+        if (!out) return false;
+    }
+    return std::rename(tmp.c_str(), FilterPath.c_str()) == 0;
+}
+
+void loadFilter() {
+    std::ifstream in(FilterPath);
+    if (!in) return;
+    std::string line;
+    bool on = false;
+    std::vector<std::string> values;
+    if (std::getline(in, line)) on = line.rfind("on", 0) == 0;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (!line.empty()) values.push_back(line);
+    }
+    std::lock_guard<std::mutex> lock(filterMutex);
+    setFilterLocked(on, values);
+    std::cerr << "Filter: " << filterValues.size() << " values, " << (filterOn ? "on" : "off") << std::endl;
+}
+
+std::string filterJson() {
+    std::lock_guard<std::mutex> lock(filterMutex);
+    std::ostringstream out;
+    out << "{\"on\":" << (filterOn ? "true" : "false") << ",\"count\":" << filterValues.size() << ",\"values\":[";
+    for (size_t i = 0; i < filterValues.size(); ++i) out << (i ? "," : "") << "\"" << jsonEscape(filterValues[i]) << "\"";
+    out << "]}";
+    return out.str();
 }
 
 void resetReadings() {
@@ -959,6 +1036,7 @@ void recordHit(const TagHit& hit) {
     std::lock_guard<std::mutex> lock(antennaMutex);
     antennaStates[hit.antenna - 1].detected = true;
     antennaStates[hit.antenna - 1].lastSeen = std::chrono::steady_clock::now();
+    if (!filterPasses(hit.epc)) return;  // not in the filter list: not logged, not sent to the ESP32
 
     auto& targetReadings = bufferMode ? bufferReadings : readings;
     const auto existing = std::find_if(targetReadings.begin(), targetReadings.end(), [&](const Reading& r) {
@@ -1741,6 +1819,42 @@ void handleClient(int client) {
         }
         o << "]}";
         ok(o.str());
+    } else if (m == "GET" && p == "/api/filter") {
+        ok(filterJson());
+    } else if (m == "POST" && p == "/api/filter") {
+        // {"on":true|false, "list":"A\nB\n..."}; without "list" only on/off changes
+        const bool on = req.body.find("\"on\":true") != std::string::npos || req.body.find("\"on\": true") != std::string::npos;
+        bool saved;
+        {
+            std::lock_guard<std::mutex> lock(filterMutex);
+            std::vector<std::string> values = filterValues;
+            if (jsonHasKey(req.body, "list")) {
+                values.clear();
+                std::string list = jsonValue(req.body, "list");
+                std::string cur;
+                for (size_t i = 0; i <= list.size(); ++i) {
+                    if (i == list.size() || (list[i] == '\\' && i + 1 < list.size() && list[i + 1] == 'n')) {
+                        if (!cur.empty()) values.push_back(cur);
+                        cur.clear();
+                        if (i < list.size()) ++i;
+                    } else cur.push_back(list[i]);
+                }
+            }
+            setFilterLocked(on, values);
+            saved = saveFilterLocked();
+        }
+        if (on) {
+            // drop what is already listed but not in the filter
+            std::lock_guard<std::mutex> lock(antennaMutex);
+            auto keep = [](const Reading& r) { return !filterPasses(r.epc); };
+            readings.erase(std::remove_if(readings.begin(), readings.end(), keep), readings.end());
+            bufferReadings.erase(std::remove_if(bufferReadings.begin(), bufferReadings.end(), keep), bufferReadings.end());
+            for (auto it = liveTags.begin(); it != liveTags.end();) {
+                if (!filterPasses(it->first)) it = liveTags.erase(it); else ++it;
+            }
+        }
+        std::cerr << "Filter: " << (on ? "on" : "off") << std::endl;
+        ok("{\"status\":\"success\",\"saved\":" + std::string(saved ? "true" : "false") + ",\"filter\":" + filterJson() + "}");
     } else if (m == "POST" && p == "/api/verify-clear") {
         std::lock_guard<std::mutex> lock(antennaMutex);
         verifyCounts.clear();
@@ -1844,6 +1958,7 @@ int main() {
     }
     for (auto& p : appliedPower) p = -1;
     loadConfig();
+    loadFilter();
 
     const int server = socket(AF_INET, SOCK_STREAM, 0);
     if (server < 0) return 1;

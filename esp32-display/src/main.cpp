@@ -285,9 +285,22 @@ void applyTagReading(uint8_t antenna, const char *epc, int rssi, uint32_t count)
   }
 }
 
+uint32_t otaCrc32(const uint8_t *data, size_t len);
+uint32_t gBadLines = 0;
+
 void handleScanResult(JsonDocument &doc) {
   int antenna = doc["antenna"] | 0;
   const char *epc = doc["epc"] | "";
+  // Newer Pi software adds a CRC of the EPC text: a byte lost on the wire
+  // would otherwise log/type a wrong code (e.g. "DENSIT-059") as a new tag.
+  if (doc["c"].is<uint32_t>()) {
+    const uint32_t want = doc["c"].as<uint32_t>();
+    if (otaCrc32(reinterpret_cast<const uint8_t *>(epc), strlen(epc)) != want) {
+      ++gBadLines;
+      Serial.printf("[WIRE] scan_result CRC mismatch (%lu so far): %s\n", static_cast<unsigned long>(gBadLines), epc);
+      return;
+    }
+  }
   int rssi = doc["rssi"] | 0;
   uint32_t count = doc["count"] | 1;
   applyTagReading(static_cast<uint8_t>(antenna), epc, rssi, count);

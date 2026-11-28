@@ -446,6 +446,18 @@ std::string buildStatusJson(bool scanning) {
     return out.str();
 }
 
+// Same CRC-32 as the ESP32 (otaCrc32): lets the ESP32 reject a scan_result
+// whose EPC text lost or changed a byte on the RS-422 wire, instead of
+// logging and typing e.g. "DENSIT-059" as a separate tag.
+uint32_t textCrc32(const std::string& text) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (const unsigned char ch : text) {
+        crc ^= ch;
+        for (int b = 0; b < 8; ++b) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
 std::string buildScanResultJson(const Reading& reading) {
     std::ostringstream out;
     // The ESP32 shows and types the "epc" field as-is: send the text form
@@ -459,7 +471,8 @@ std::string buildScanResultJson(const Reading& reading) {
         << ",\"epc\":\"" << jsonEscape(shown) << "\""
         << ",\"rssi\":" << reading.rssi
         << ",\"count\":" << reading.count
-        << ",\"ts\":" << epochMillisNow() << "}";
+        << ",\"ts\":" << epochMillisNow()
+        << ",\"c\":" << textCrc32(shown) << "}";  // ESP32 drops the line if a byte got lost on the wire
     return out.str();
 }
 
@@ -1042,15 +1055,25 @@ void recordHit(const TagHit& hit) {
     const auto existing = std::find_if(targetReadings.begin(), targetReadings.end(), [&](const Reading& r) {
         return r.antenna == hit.antenna && r.epc == hit.epc;
     });
+    // Tell the ESP32 about a tag when it is new, then at most once a second
+    // per tag+antenna: one line per hit (thousands a minute) overran the
+    // 57600 baud wire and corrupted lines.
+    static std::map<std::string, int64_t> esp32LastSent;  // guarded by antennaMutex
+    const std::string sentKey = std::to_string(hit.antenna) + hit.epc;
+    auto& lastSent = esp32LastSent[sentKey];
+    const bool sendNow = lastSent == 0 || nowMs - lastSent >= 1000;
+    if (sendNow) lastSent = nowMs;
+    if (esp32LastSent.size() > 4000) esp32LastSent.clear();
     if (existing != targetReadings.end()) {
         ++existing->count;
         existing->rssi = hit.rssi;
         existing->rssiMax = std::max(existing->rssiMax, hit.rssi);
         existing->timestamp = timestampNow();
-        queueEsp32Reading(*existing);
+        if (sendNow) queueEsp32Reading(*existing);
     } else {
         targetReadings.push_back({hit.antenna, hit.epc, hit.rssi, hit.rssi, 1, timestampNow()});
         queueEsp32Reading(targetReadings.back());
+        lastSent = nowMs;
     }
     const size_t maxReadings = bufferMode ? 5000 : 500;
     const size_t trimCount = bufferMode ? 500 : 100;

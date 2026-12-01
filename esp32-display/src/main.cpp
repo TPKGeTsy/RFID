@@ -613,6 +613,18 @@ void pollChannelPin() {
 // (exactly one of them is lit at all times) - green while scanning is
 // running, red otherwise.
 void mirrorButtonEchoes() {
+  // No link to the Pi yet (just powered on) or lost: blink all four button
+  // lights together until the Pi answers, so it is visible on the panel.
+  const uint32_t nowMs = millis();
+  const bool piLinked = gHeardPiFrame && nowMs - gLastPiFrameMs < kPiLinkTimeoutMs;
+  if (!piLinked) {
+    const uint8_t blink = ((nowMs / 300) % 2) ? HIGH : LOW;
+    digitalWrite(kYellowEchoPin, blink);
+    digitalWrite(kWhiteEchoPin, blink);
+    digitalWrite(kGreenEchoPin, blink);
+    digitalWrite(kRedEchoPin, blink);
+    return;
+  }
   const bool running = gStatus.scanState == 1;
   const bool yellowHeld = digitalRead(kYellowButtonPin) == LOW;
   const bool whiteHeld = digitalRead(kExportButtonPin) == LOW || digitalRead(kWhiteButtonPin) == LOW;

@@ -514,6 +514,7 @@ std::mutex filterMutex;
 bool filterOn = false;
 std::vector<std::string> filterValues;
 std::set<std::string> filterSet;  // normalised
+std::set<std::string> filterHidden;  // EPCs the filter has dropped (shown as a count on the web page)
 
 std::string normLabel(const std::string& s) {
     std::string out;
@@ -528,13 +529,16 @@ bool filterPasses(const std::string& epc) {
     std::lock_guard<std::mutex> lock(filterMutex);
     if (!filterOn || filterSet.empty()) return true;
     const std::string text = epcText(epc);
-    return !text.empty() && filterSet.count(normLabel(text)) > 0;
+    const bool pass = !text.empty() && filterSet.count(normLabel(text)) > 0;
+    if (!pass && filterHidden.size() < 5000) filterHidden.insert(epc);
+    return pass;
 }
 
 void setFilterLocked(bool on, const std::vector<std::string>& values) {
     filterOn = on;
     filterValues.clear();
     filterSet.clear();
+    filterHidden.clear();
     for (const auto& v : values) {
         const std::string n = normLabel(v);
         if (n.empty() || filterSet.count(n)) continue;
@@ -574,13 +578,17 @@ void loadFilter() {
 std::string filterJson() {
     std::lock_guard<std::mutex> lock(filterMutex);
     std::ostringstream out;
-    out << "{\"on\":" << (filterOn ? "true" : "false") << ",\"count\":" << filterValues.size() << ",\"values\":[";
+    out << "{\"on\":" << (filterOn ? "true" : "false") << ",\"count\":" << filterValues.size() << ",\"hidden\":" << filterHidden.size() << ",\"values\":[";
     for (size_t i = 0; i < filterValues.size(); ++i) out << (i ? "," : "") << "\"" << jsonEscape(filterValues[i]) << "\"";
     out << "]}";
     return out.str();
 }
 
 void resetReadings() {
+    {
+        std::lock_guard<std::mutex> lock(filterMutex);
+        filterHidden.clear();
+    }
     std::lock_guard<std::mutex> lock(antennaMutex);
     readings.clear();
     bufferReadings.clear();
@@ -1059,11 +1067,11 @@ void recordHit(const TagHit& hit) {
     // per tag+antenna: one line per hit (thousands a minute) overran the
     // 57600 baud wire and corrupted lines.
     static std::map<std::string, int64_t> esp32LastSent;  // guarded by antennaMutex
+    if (esp32LastSent.size() > 4000) esp32LastSent.clear();  // before taking a reference into it
     const std::string sentKey = std::to_string(hit.antenna) + hit.epc;
     auto& lastSent = esp32LastSent[sentKey];
     const bool sendNow = lastSent == 0 || nowMs - lastSent >= 1000;
     if (sendNow) lastSent = nowMs;
-    if (esp32LastSent.size() > 4000) esp32LastSent.clear();
     if (existing != targetReadings.end()) {
         ++existing->count;
         existing->rssi = hit.rssi;

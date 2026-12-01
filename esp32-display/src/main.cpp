@@ -645,20 +645,32 @@ void mirrorButtonEchoes() {
   }
 
   // Typing over BLE: lights run round white -> yellow -> red -> green.
-  if (gTypingInProgress) {
-    const uint8_t step = (nowMs / 150) % 4;
-    setLights(step == 1, step == 0, step == 3, step == 2);
-    return;
+  // When typing ends the run carries on until it reaches red (= stopped),
+  // so it does not just cut to red.
+  static uint32_t chaseStartMs = 0;
+  static bool chasing = false;
+  if (gTypingInProgress && !chasing) {
+    chasing = true;
+    chaseStartMs = nowMs;
+  }
+  if (chasing) {
+    const uint8_t step = ((nowMs - chaseStartMs) / 150) % 4;  // 0 white, 1 yellow, 2 red, 3 green
+    if (gTypingInProgress || step != 2) {
+      setLights(step == 1, step == 0, step == 3, step == 2);
+      return;
+    }
+    chasing = false;  // reached red after typing ended: back to normal (red = stopped)
   }
 
   const bool running = gStatus.scanState == 1;
   const bool yellowHeld = digitalRead(kYellowButtonPin) == LOW;
 
-  // Holding yellow to clear (same 1.5 s as before): red, then +green, then
-  // +white; white lit = about to clear.
+  // Holding yellow to clear (same 1.5 s as before): red goes off, then red,
+  // +green at 1/3 and 2/3; white comes on exactly when the log is cleared
+  // (and everything blinks twice), so letting go before that = no clear.
   if (yellowHeld && !running && gYellowPressStartMs != 0 && !gYellowHoldHandled) {
     const uint32_t held = nowMs - gYellowPressStartMs;
-    setLights(true, held >= kClearHoldMs * 2 / 3, held >= kClearHoldMs / 3, true);
+    setLights(true, false, held >= kClearHoldMs * 2 / 3, held >= kClearHoldMs / 3);
     return;
   }
 

@@ -321,6 +321,17 @@ void handleError(JsonDocument &doc) {
   gScreenDirty = true;
 }
 
+// "Clear" pressed on the Pi web page: same as holding yellow here.
+void handleRemoteClear() {
+  gExportLogSize = 0;
+  clearTyped();
+  for (uint8_t channel = 1; channel <= 2; ++channel) gChannels[channel] = ChannelState{};
+  gStatusMessage = "Log cleared (web)";
+  gStatusMessageUntilMs = millis() + kStatusMessageMs;
+  gScreenDirty = true;
+  Serial.println("[RESET] cleared by the Pi web page");
+}
+
 void handlePing() {
   JsonDocument reply;
   reply["type"] = "pong";
@@ -510,6 +521,8 @@ void processLine(char *line, size_t length) {
     handlePing();
   } else if (strcmp(type, "error") == 0) {
     handleError(doc);
+  } else if (strcmp(type, "clear") == 0) {
+    handleRemoteClear();
   }
   // Unknown types are ignored so the schema can grow later.
 }
@@ -1046,7 +1059,11 @@ void setup() {
   // export easily outlasts even with the mid-type draining above - a bigger
   // buffer gives that draining more slack before bytes actually get lost.
   gWireSerial.setRxBufferSize(4096);
-  gWireSerial.begin(kWireBaud, SERIAL_8N1, kWireRxPin, kWireTxPin);
+  // RX FIFO-full interrupt at 32 bytes (default 112): the 128-byte hardware
+  // FIFO then has ~96 bytes (17 ms at 57600) of slack when BLE or a flash
+  // write delays the UART interrupt. With 112 the slack was ~3 ms and bytes
+  // got lost (garbled codes, failed updates over the wire).
+  gWireSerial.begin(kWireBaud, SERIAL_8N1, kWireRxPin, kWireTxPin, false, 20000UL, 32);
 
   gScreenDirty = true;
 }

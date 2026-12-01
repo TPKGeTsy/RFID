@@ -146,6 +146,7 @@ std::atomic<bool> scanEnabled{false};
 std::atomic<bool> bufferMode{false};
 std::atomic<bool> bufferLogAvailable{false};
 std::atomic<bool> esp32BridgeRunning{true};
+std::atomic<int> logGen{0};  // bumped whenever the log is cleared, so the web page reloads it
 std::atomic<bool> esp32Connected{false};
 // Channel reported by the ESP32 switch (GPIO25): 0 = unknown, 1 or 2.
 std::atomic<int> esp32Gate{0};
@@ -585,6 +586,7 @@ std::string filterJson() {
 }
 
 void resetReadings() {
+    ++logGen;
     {
         std::lock_guard<std::mutex> lock(filterMutex);
         filterHidden.clear();
@@ -817,7 +819,7 @@ std::string otaAttempt(int fd, const std::vector<unsigned char>& image, int baud
                                  std::to_string(crc32(image.data() + off, len)) + ",\"d\":\"" + base64Encode(image.data() + off, len) + "\"}";
         bool ok = false;
         std::string lastMsg = "no answer";
-        for (int tries = 0; tries < 6 && !ok; ++tries) {
+        for (int tries = 0; tries < 10 && !ok; ++tries) {
             if (!writeLine(fd, line)) return "serial write failed";
             ack = waitOtaAck(fd, seq, 2000, rx);
             ok = ack.ok;
@@ -855,7 +857,7 @@ void runOta(int fd) {
     bool retryable = false;
     std::string error = otaAttempt(fd, image, 230400, retryable);
     if (!error.empty() && retryable) {
-        otaSet("running", "fast link failed (" + error + "), retrying at 57600 baud");
+        otaSet("running", "high speed not available (" + error + ") - continuing at normal speed 57600, takes about 5-8 minutes");
         std::this_thread::sleep_for(std::chrono::seconds(9));  // ESP32 times out and drops back to 57600
         error = otaAttempt(fd, image, 57600, retryable);
     }
@@ -1682,7 +1684,8 @@ std::string stateJson() {
         << ",\"esp32\":" << (esp32Connected ? "true" : "false")
         << ",\"scanning\":" << (scanEnabled ? "true" : "false")
         << ",\"mode\":\"" << (bufferMode ? "buffer" : "normal") << "\""
-        << ",\"buffer_log_available\":" << (bufferLogAvailable ? "true" : "false");
+        << ",\"buffer_log_available\":" << (bufferLogAvailable ? "true" : "false")
+        << ",\"log_gen\":" << logGen.load();
     {
         const Config cfg = configSnapshot();
         out << ",\"gate_mode\":" << cfg.gateMode << ",\"gate\":" << effectiveGate(cfg.gateMode) << ",\"esp32_gate\":" << esp32Gate.load();
@@ -1937,11 +1940,14 @@ void handleClient(int client) {
         }
         out = httpResponse("200 OK", "text/csv; charset=utf-8", csv, "Content-Disposition: attachment; filename=\"rfid-" + std::to_string(epochMillisNow() / 1000) + ".csv\"\r\n");
     } else if (m == "POST" && p == "/api/status-clear") {
+        ++logGen;
+        queueEsp32Line("{\"type\":\"clear\"}");  // clear the ESP32 panel log too
         std::lock_guard<std::mutex> lock(antennaMutex);
         readings.clear();
         liveTags.clear();
         ok("{\"status\":\"success\",\"message\":\"Status log cleared\"}");
     } else if (m == "POST" && p == "/api/buffer-clear") {
+        ++logGen;
         std::lock_guard<std::mutex> lock(antennaMutex);
         bufferReadings.clear();
         bufferLogAvailable = false;

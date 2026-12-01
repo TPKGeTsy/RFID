@@ -497,9 +497,16 @@ function renderState() {
   renderAntCards();
   if (tab === 'antenna') renderApplied();
 }
+let lastLogGen = null;
 async function pollState() {
   try { state = await api('/api/state'); } catch { state = { reader: false, esp32: false, scanning: false, tags: 0, antennas: [] }; }
   renderState();
+  // log cleared somewhere else (ESP32 yellow button, another browser): reload now, not only while scanning
+  if (state.log_gen !== undefined && state.log_gen !== lastLogGen) {
+    const first = lastLogGen === null;
+    lastLogGen = state.log_gen;
+    if (!first && tab === 'scan') loadLog();
+  }
 }
 setInterval(pollState, 1000);
 

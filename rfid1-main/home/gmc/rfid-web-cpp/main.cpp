@@ -787,7 +787,8 @@ std::string otaAttempt(int fd, const std::vector<unsigned char>& image, int baud
     writeLine(fd, "{\"type\":\"ota_begin\",\"size\":" + std::to_string(image.size()) + ",\"baud\":" + std::to_string(baud) + "}");
     OtaAck ack = waitOtaAck(fd, -1, 6000, rx);
     if (!ack.got) return "ESP32 did not answer - its firmware does not support updates over the wire yet (needs one USB flash first)";
-    if (!ack.ok) return "ESP32 refused the update: " + ack.msg + " (image too big for the partition, or old partition table: needs one USB flash)";
+    if (!ack.ok) return "ESP32 refused the update: " + ack.msg +
+        (ack.msg.find("too") != std::string::npos || ack.msg.find("Partition") != std::string::npos ? " (old partition table: needs one USB flash)" : " - try again; if it repeats, update once over USB (esp32-usb/FLASH.bat)");
 
     if (baud != 57600) {
         std::this_thread::sleep_for(std::chrono::milliseconds(60));  // ESP32 switches after its reply

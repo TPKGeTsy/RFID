@@ -386,27 +386,45 @@ void otaSetBaud(uint32_t baud) {
   gOtaBaud = baud;
 }
 
+// The 240x135 screen sprite takes ~64 KB of RAM. With BLE running there may
+// not be 4 KB left for the update buffer ("refused: No Error"), so the
+// sprite is freed for the update and drawn straight to the TFT meanwhile.
+void otaFreeScreen() {
+  if (gScreen.created()) gScreen.deleteSprite();
+}
+
+void otaRestoreScreen() {
+  if (!gScreen.created()) {
+    gScreen.createSprite(240, 135);
+    gScreen.setSwapBytes(true);
+  }
+}
+
 void otaStop(const char *why) {
-  if (gOtaActive) Update.abort();
+  Update.abort();
   gOtaActive = false;
   otaSetBaud(kWireBaud);
+  otaRestoreScreen();
   gStatusMessage = String("Update stopped: ") + why;
   gStatusMessageUntilMs = millis() + 10000;
   gScreenDirty = true;
   Serial.printf("[OTA] stopped: %s\n", why);
 }
 
-void drawOtaScreen() {
-  gScreen.fillSprite(TFT_BLACK);
-  gScreen.setTextColor(TFT_WHITE, TFT_BLACK);
-  gScreen.setTextDatum(TL_DATUM);
-  gScreen.drawString("Updating firmware...", 8, 10, 2);
+void drawOtaScreen(bool full = false) {
+  // drawn directly on the TFT (the sprite is freed during an update)
+  if (full) {
+    gTft.fillScreen(TFT_BLACK);
+    gTft.setTextColor(TFT_WHITE, TFT_BLACK);
+    gTft.setTextDatum(TL_DATUM);
+    gTft.drawString("Updating firmware...", 8, 10, 2);
+    gTft.drawRect(8, 50, 224, 22, TFT_WHITE);
+    gTft.drawString("Do not power off", 8, 108, 2);
+  }
   const int pct = gOtaSize ? static_cast<int>(gOtaWritten * 100 / gOtaSize) : 0;
-  gScreen.drawRect(8, 50, 224, 22, TFT_WHITE);
-  gScreen.fillRect(10, 52, 220 * pct / 100, 18, TFT_GREEN);
-  gScreen.drawString(String(pct) + "%  " + String(gOtaWritten / 1024) + "/" + String(gOtaSize / 1024) + " KB", 8, 82, 2);
-  gScreen.drawString("Do not power off", 8, 108, 2);
-  gScreen.pushSprite(0, 0);
+  gTft.fillRect(10, 52, 220 * pct / 100, 18, TFT_GREEN);
+  gTft.setTextColor(TFT_WHITE, TFT_BLACK);
+  gTft.drawString(String(pct) + "%  " + String(gOtaWritten / 1024) + "/" + String(gOtaSize / 1024) + " KB    ", 8, 82, 2);
 }
 
 // Returns true if the line was an OTA message (handled here).
@@ -415,21 +433,27 @@ bool handleOta(JsonDocument &doc, const char *type) {
   gOtaLastRxMs = millis();
 
   if (strcmp(type, "ota_begin") == 0) {
-    if (gOtaActive) Update.abort();
+    Update.abort();  // also clears a half-started update ("already running")
     gLiveExportActive = false;  // no keyboard typing during an update
     gOtaSize = doc["size"] | 0;
     const uint32_t baud = doc["baud"] | kWireBaud;
     gOtaWritten = 0;
     gOtaNextSeq = 0;
+    otaFreeScreen();
     if (gOtaSize == 0 || !Update.begin(gOtaSize, U_FLASH)) {
       gOtaActive = false;
-      otaReply(-1, false, gOtaSize == 0 ? "size missing" : Update.errorString());
+      String why = gOtaSize == 0 ? String("size missing") : String(Update.errorString());
+      if (gOtaSize != 0 && !Update.hasError())
+        why = "no memory: free " + String(ESP.getFreeHeap()) + " largest " + String(ESP.getMaxAllocHeap());
+      otaReply(-1, false, why.c_str());
+      otaRestoreScreen();
+      gScreenDirty = true;
       return true;
     }
     gOtaActive = true;
     otaReply(-1, true);
     otaSetBaud(baud);
-    drawOtaScreen();
+    drawOtaScreen(true);
     return true;
   }
   if (strcmp(type, "ota_sync") == 0) {
@@ -485,10 +509,9 @@ bool handleOta(JsonDocument &doc, const char *type) {
     }
     otaReply(-3, true);
     gWireSerial.flush();
-    gScreen.fillSprite(TFT_BLACK);
-    gScreen.setTextColor(TFT_GREEN, TFT_BLACK);
-    gScreen.drawString("Update OK - restarting", 8, 55, 2);
-    gScreen.pushSprite(0, 0);
+    gTft.fillScreen(TFT_BLACK);
+    gTft.setTextColor(TFT_GREEN, TFT_BLACK);
+    gTft.drawString("Update OK - restarting", 8, 55, 2);
     delay(500);
     ESP.restart();
   }

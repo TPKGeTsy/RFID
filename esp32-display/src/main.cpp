@@ -166,6 +166,7 @@ uint32_t gLastExportButtonMs = 0;
 uint32_t gLastControlButtonMs = 0;
 uint32_t gYellowPressStartMs = 0;
 bool gYellowHoldHandled = false;
+uint32_t gFlashStartMs = 0;  // != 0: all four lights blink twice fast (log cleared)
 String gStatusMessage;
 uint32_t gStatusMessageUntilMs = 0;
 
@@ -326,6 +327,7 @@ void handleRemoteClear() {
   gExportLogSize = 0;
   clearTyped();
   for (uint8_t channel = 1; channel <= 2; ++channel) gChannels[channel] = ChannelState{};
+  gFlashStartMs = millis() | 1;
   gStatusMessage = "Log cleared (web)";
   gStatusMessageUntilMs = millis() + kStatusMessageMs;
   gScreenDirty = true;
@@ -612,26 +614,56 @@ void pollChannelPin() {
 // all: they show which of the two mutually-exclusive states the Pi is in
 // (exactly one of them is lit at all times) - green while scanning is
 // running, red otherwise.
+void setLights(bool yellow, bool white, bool green, bool red) {
+  digitalWrite(kYellowEchoPin, yellow ? HIGH : LOW);
+  digitalWrite(kWhiteEchoPin, white ? HIGH : LOW);
+  digitalWrite(kGreenEchoPin, green ? HIGH : LOW);
+  digitalWrite(kRedEchoPin, red ? HIGH : LOW);
+}
+
 void mirrorButtonEchoes() {
-  // No link to the Pi yet (just powered on) or lost: blink all four button
-  // lights together until the Pi answers, so it is visible on the panel.
   const uint32_t nowMs = millis();
+
+  // Log cleared (yellow hold or web): all four blink twice, fast.
+  if (gFlashStartMs != 0) {
+    const uint32_t t = nowMs - gFlashStartMs;
+    if (t < 480) {
+      const bool on = (t / 120) % 2 == 0;  // on-off-on-off, 120 ms each
+      setLights(on, on, on, on);
+      return;
+    }
+    gFlashStartMs = 0;
+  }
+
+  // No link to the Pi yet (just powered on) or lost: blink all four
+  // together until the Pi answers.
   const bool piLinked = gHeardPiFrame && nowMs - gLastPiFrameMs < kPiLinkTimeoutMs;
   if (!piLinked) {
-    const uint8_t blink = ((nowMs / 300) % 2) ? HIGH : LOW;
-    digitalWrite(kYellowEchoPin, blink);
-    digitalWrite(kWhiteEchoPin, blink);
-    digitalWrite(kGreenEchoPin, blink);
-    digitalWrite(kRedEchoPin, blink);
+    const bool on = (nowMs / 300) % 2;
+    setLights(on, on, on, on);
     return;
   }
+
+  // Typing over BLE: lights run round white -> yellow -> red -> green.
+  if (gTypingInProgress) {
+    const uint8_t step = (nowMs / 150) % 4;
+    setLights(step == 1, step == 0, step == 3, step == 2);
+    return;
+  }
+
   const bool running = gStatus.scanState == 1;
   const bool yellowHeld = digitalRead(kYellowButtonPin) == LOW;
+
+  // Holding yellow to clear (same 1.5 s as before): red, then +green, then
+  // +white; white lit = about to clear.
+  if (yellowHeld && !running && gYellowPressStartMs != 0 && !gYellowHoldHandled) {
+    const uint32_t held = nowMs - gYellowPressStartMs;
+    setLights(true, held >= kClearHoldMs * 2 / 3, held >= kClearHoldMs / 3, true);
+    return;
+  }
+
   const bool whiteHeld = digitalRead(kExportButtonPin) == LOW || digitalRead(kWhiteButtonPin) == LOW;
-  digitalWrite(kYellowEchoPin, (yellowHeld && !running) ? HIGH : LOW);
-  digitalWrite(kWhiteEchoPin, (whiteHeld && !running && gExportLogSize > 0) ? HIGH : LOW);
-  digitalWrite(kGreenEchoPin, running ? HIGH : LOW);
-  digitalWrite(kRedEchoPin, running ? LOW : HIGH);
+  setLights(yellowHeld && !running, whiteHeld && !running && gExportLogSize > 0, running, !running);
 }
 
 // Feedback read back from those same four optocoupler outputs. Captured
@@ -870,6 +902,7 @@ void pollClearButton() {
   }
 
   sendScanControl("reset");
+  gFlashStartMs = millis() | 1;
   gExportLogSize = 0;
   for (uint8_t channel = 1; channel <= 2; ++channel) {
     gChannels[channel] = ChannelState{};

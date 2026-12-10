@@ -636,8 +636,8 @@ void mirrorButtonEchoes() {
   // Log cleared (yellow hold or web): all four blink twice, fast.
   if (gFlashStartMs != 0) {
     const uint32_t t = nowMs - gFlashStartMs;
-    if (t < 480) {
-      const bool on = (t / 120) % 2 == 0;  // on-off-on-off, 120 ms each
+    if (t < 800) {
+      const bool on = (t / 200) % 2 == 0;  // on-off-on-off, 200 ms each
       setLights(on, on, on, on);
       return;
     }
@@ -673,7 +673,7 @@ void mirrorButtonEchoes() {
   }
 
   const bool running = gStatus.scanState == 1;
-  const bool yellowHeld = digitalRead(kYellowButtonPin) == LOW;
+  const bool yellowHeld = digitalRead(kYellowButtonPin) == LOW || (gYellowPressStartMs != 0 && !gYellowHoldHandled);
 
   // Holding yellow to clear (same 1.5 s as before): red goes off, then red,
   // +green at 1/3 and 2/3; white comes on exactly when the log is cleared
@@ -751,6 +751,7 @@ bool gBleConfUnsupported = false;  // stack never confirms: send each state twic
 // Android (and Windows) only take keys once the link is encrypted/bonded and
 // the HID service is set up; keys sent before that are silently lost.
 volatile bool gBleAuthOk = false;
+volatile bool gBleAuthFailed = false;  // phone/PC has an old pairing: must forget + pair again
 volatile uint32_t gBleAuthMs = 0;
 volatile uint32_t gBleConnectMs = 0;
 
@@ -758,13 +759,19 @@ bool bleReady() {
   if (!gBleKeyboard.isConnected()) return false;
   const uint32_t now = millis();
   if (gBleAuthOk) return now - gBleAuthMs > 1500;  // give the phone/PC a moment to register the keyboard
+  if (gBleAuthFailed) return false;                  // keys would be ignored on an unencrypted link
   return gBleConnectMs != 0 && now - gBleConnectMs > 8000;  // never saw the security event: assume ok after 8 s
 }
 
 void bleGapHook(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
   if (event == ESP_GAP_BLE_AUTH_CMPL_EVT) {
     gBleAuthOk = param->ble_security.auth_cmpl.success;
+    gBleAuthFailed = !gBleAuthOk;
     gBleAuthMs = millis();
+    if (!gBleAuthOk) {
+      // drop our half of the old pairing so the next attempt starts clean
+      esp_ble_remove_bond_device(param->ble_security.auth_cmpl.bd_addr);
+    }
     Serial.printf("[BLE] security %s (reason 0x%x)\n", gBleAuthOk ? "OK" : "FAILED", param->ble_security.auth_cmpl.fail_reason);
   }
 }
@@ -776,6 +783,7 @@ void bleGattsHook(esp_gatts_cb_event_t event, esp_gatt_if_t, esp_ble_gatts_cb_pa
     ++gBleConfCount;
   } else if (event == ESP_GATTS_CONNECT_EVT) {
     gBleAuthOk = false;
+    gBleAuthFailed = false;
     gBleConnectMs = millis() | 1;
     gBleCongested = false;
   } else if (event == ESP_GATTS_DISCONNECT_EVT) {
@@ -983,8 +991,19 @@ void pollExportButton() {
     return;
   }
   if (gExportLogSize == 0) {
-    gStatusMessage = "No data to export";
-    gStatusMessageUntilMs = now + kStatusMessageMs;
+    // Nothing logged: type a test line, so the phone/PC link can be checked
+    // without scanning (put the cursor in a text box first).
+    if (bleReady()) {
+      gTypingInProgress = true;
+      gExportAborted = false;
+      const uint32_t r0 = gBleResends;
+      typeCharByChar("RFID-TEST-123\n");
+      gTypingInProgress = false;
+      gStatusMessage = "No data - typed RFID-TEST-123 (fix:" + String(gBleResends - r0) + ")";
+    } else {
+      gStatusMessage = "No data to export";
+    }
+    gStatusMessageUntilMs = now + kStatusMessageMs * 2;
     gScreenDirty = true;
     return;
   }
@@ -992,7 +1011,8 @@ void pollExportButton() {
   if (!bleReady()) {
     // Nothing would reach the PC: say so and keep the log for the next try
     // (this used to report "Exported" and drop the rows).
-    gStatusMessage = gBleKeyboard.isConnected() ? "Keyboard pairing... wait" : "Keyboard NOT linked - pair RFID-Scanner";
+    gStatusMessage = gBleAuthFailed ? "Pair FAILED: forget RFID-Scanner on phone/PC, pair again"
+                     : gBleKeyboard.isConnected() ? "Keyboard pairing... wait" : "Keyboard NOT linked - pair RFID-Scanner";
     Serial.println("[EXPORT] refused: BLE keyboard not connected");
     gStatusMessageUntilMs = now + kStatusMessageMs * 2;
     gScreenDirty = true;
@@ -1001,7 +1021,10 @@ void pollExportButton() {
 
   sendScanControl("export");
   clearTyped();
-  gLiveExportActive = true;
+  // No "live" mode any more: tags read after an export are NOT typed by
+  // themselves (it surprised people: start scanning again -> a code typed).
+  // They go into the log and are sent with the next white-button press.
+  gLiveExportActive = false;
 
   size_t exported = gExportLogSize;
   typeLogOverBleKeyboard();
@@ -1028,7 +1051,12 @@ void pollExportButton() {
 // `scan_control reset` command (the Pi clears its own tag tables) and
 // clears the ESP32's own export log/counter, without rebooting anything.
 void pollClearButton() {
+  // A contact that bounces/flickers open for a moment while held must not
+  // restart the 1.5 s hold (that made the clear + flash "sometimes" fail).
+  static uint32_t lastDownMs = 0;
   bool pressed = digitalRead(kYellowButtonPin) == LOW;
+  if (pressed) lastDownMs = millis();
+  else if (gYellowPressStartMs != 0 && millis() - lastDownMs < 120) pressed = true;
   if (!pressed) {
     gYellowPressStartMs = 0;
     gYellowHoldHandled = false;
@@ -1233,8 +1261,10 @@ void redraw() {
   drawFooterStatusLine(4, 113);
 
   gScreen.setTextColor(bleReady() ? TFT_GREEN : (gBleKeyboard.isConnected() ? TFT_ORANGE : TFT_DARKGREY), TFT_BLACK);
-  String linkLine = bleReady() ? "Keyboard linked" : (gBleKeyboard.isConnected() ? "Keyboard pairing..." : "Keyboard waiting...");
-  if (gLiveExportActive) linkLine += "  LIVE";
+  String linkLine = bleReady() ? "Keyboard linked"
+                  : gBleAuthFailed ? "Pair FAILED - forget & pair again"
+                  : (gBleKeyboard.isConnected() ? "Keyboard pairing..." : "Keyboard waiting...");
+
   gScreen.drawString(linkLine, 4, 124, 1);
 
   gScreen.pushSprite(0, 0);

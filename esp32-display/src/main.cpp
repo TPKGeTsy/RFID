@@ -36,8 +36,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <BLEDevice.h>
-#include <BleKeyboard.h>
+#include "rfid_kb.h"
 #include <TFT_eSPI.h>
 #include <Update.h>
 #include "mbedtls/base64.h"
@@ -91,7 +90,6 @@ constexpr uint32_t kKeyDelayMs = 10;   // after every character
 constexpr uint32_t kLineDelayMs = 80;  // after every Enter
 constexpr uint32_t kColumnDelayMs = 0; // extra pause after each line typed over the BLE keyboard (0 = as fast as the BLE pacing allows)
 
-BleKeyboard gBleKeyboard(kBleKeyboardName, "LilyGo", 100);
 HardwareSerial gWireSerial(2);
 TFT_eSPI gTft;
 TFT_eSprite gScreen(&gTft);
@@ -105,7 +103,7 @@ size_t gWireLineLength = 0;
 // is queued here instead of typing it right away, which would otherwise
 // recurse back into the typing code from inside its own delay.
 volatile bool gTypingInProgress = false;
-bool bleReady();  // connected AND encrypted/bonded (see bleGattsHook)
+inline bool bleReady() { return kb::ready(); }
 String gPendingLiveRows;
 
 // Link health to the Pi, for the header indicator: the last time any byte
@@ -115,7 +113,7 @@ uint32_t gLastPiByteMs = 0;
 uint32_t gLastPiFrameMs = 0;
 bool gHeardPiByte = false;
 bool gHeardPiFrame = false;
-constexpr uint32_t kPiLinkTimeoutMs = 2000;
+constexpr uint32_t kPiLinkTimeoutMs = 4000;  // Pi pings every 0.5 s: 8 lost in a row before warning
 
 // Batch-export progress, shown on screen while the (slow) typing runs.
 // White toggles gExportPaused mid-typing; red sets gExportAborted.
@@ -538,6 +536,7 @@ void processLine(char *line, size_t length) {
 
   JsonDocument doc;
   if (deserializeJson(doc, line, length) != DeserializationError::Ok) {
+    ++gBadLines;
     Serial.printf("[WIRE] dropped malformed line (%u bytes)\n", static_cast<unsigned>(length));
     return; // malformed frame: drop it and resync on the next newline
   }
@@ -733,76 +732,8 @@ void exportYield() {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Reliable BLE typing.
-// A HID keyboard report is the full "keys held now" state, so sending the
-// same report twice is harmless. Each report is therefore sent and then
-// confirmed: Bluedroid raises ESP_GATTS_CONF_EVT for every notification it
-// actually handed to the radio link (BLE itself then retransmits until the
-// PC has it). No confirmation, or a failed one = send that report again.
-// That is what dropped letters / missing Enter came from: reports the BLE
-// stack threw away when its queue was full.
-volatile uint32_t gBleConfCount = 0;
-volatile uint32_t gBleConfFail = 0;
-volatile uint32_t gBleSubscribes = 0;  // CCCD writes from the phone/PC (it turned notifications on)
-volatile int8_t gBleAuthState = 0;     // 0 none yet, 1 ok, -1 failed (shown on screen)
-volatile bool gBleCongested = false;
-volatile bool gHostCapsLock = false;
-bool gBleConfSeen = false;      // false until the stack has confirmed one report
-bool gBleConfUnsupported = false;  // stack never confirms: send each state twice instead
-// Android (and Windows) only take keys once the link is encrypted/bonded and
-// the HID service is set up; keys sent before that are silently lost.
-volatile bool gBleAuthOk = false;
-volatile bool gBleAuthFailed = false;  // phone/PC has an old pairing: must forget + pair again
-volatile uint32_t gBleAuthMs = 0;
-volatile uint32_t gBleConnectMs = 0;
-
-bool bleReady() {
-  if (!gBleKeyboard.isConnected()) return false;
-  const uint32_t now = millis();
-  if (gBleAuthOk) return now - gBleAuthMs > 1500;  // give the phone/PC a moment to register the keyboard
-  if (gBleAuthFailed) return false;                  // keys would be ignored on an unencrypted link
-  return gBleConnectMs != 0 && now - gBleConnectMs > 8000;  // never saw the security event: assume ok after 8 s
-}
-
-void bleGapHook(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
-  if (event == ESP_GAP_BLE_AUTH_CMPL_EVT) {
-    gBleAuthOk = param->ble_security.auth_cmpl.success;
-    gBleAuthFailed = !gBleAuthOk;
-    gBleAuthState = gBleAuthOk ? 1 : -1;
-    gBleAuthMs = millis();
-    if (!gBleAuthOk) {
-      // drop our half of the old pairing so the next attempt starts clean
-      esp_ble_remove_bond_device(param->ble_security.auth_cmpl.bd_addr);
-    }
-    Serial.printf("[BLE] security %s (reason 0x%x)\n", gBleAuthOk ? "OK" : "FAILED", param->ble_security.auth_cmpl.fail_reason);
-  }
-}
-uint32_t gBleResends = 0;
-
-void bleGattsHook(esp_gatts_cb_event_t event, esp_gatt_if_t, esp_ble_gatts_cb_param_t *param) {
-  if (event == ESP_GATTS_CONF_EVT) {
-    if (param->conf.status != ESP_GATT_OK && param->conf.status != ESP_GATT_CONGESTED) ++gBleConfFail;
-    ++gBleConfCount;
-  } else if (event == ESP_GATTS_CONNECT_EVT) {
-    gBleAuthOk = false;
-    gBleAuthFailed = false;
-    gBleAuthState = 0;
-    gBleSubscribes = 0;
-    gBleConnectMs = millis() | 1;
-    gBleCongested = false;
-  } else if (event == ESP_GATTS_DISCONNECT_EVT) {
-    gBleAuthOk = false;
-    gBleConnectMs = 0;
-  } else if (event == ESP_GATTS_CONGEST_EVT) {
-    gBleCongested = param->congest.congested;
-  } else if (event == ESP_GATTS_WRITE_EVT && param->write.len == 1 && !param->write.is_prep) {
-    // the only 1-byte write a keyboard gets is the PC's LED report
-    gHostCapsLock = (param->write.value[0] & 0x02) != 0;
-  } else if (event == ESP_GATTS_WRITE_EVT && param->write.len == 2 && !param->write.is_prep) {
-    if (param->write.value[0] & 0x01) ++gBleSubscribes;  // notifications enabled on a characteristic
-  }
-}
+// Reliable BLE typing: see rfid_kb.cpp (NimBLE). Every key state is resent
+// until the stack accepts it; resending the same state is harmless.
 
 constexpr uint8_t kHidShift = 0x02;
 
@@ -842,59 +773,14 @@ uint8_t hidUsage(char c, bool &shift) {
   }
 }
 
-// Sends one keyboard state and waits until the BLE stack confirms it,
-// resending (harmless, same state) up to 6 times.
-bool sendKeyState(uint8_t modifiers, uint8_t usage) {
-  for (int attempt = 0; attempt < 6; ++attempt) {
-    if (!bleReady()) return false;
-    const uint32_t waitStart = millis();
-    while (gBleCongested && millis() - waitStart < 300) delay(2);
-    KeyReport report = {};
-    report.modifiers = modifiers;
-    report.keys[0] = usage;
-    if (gBleConfUnsupported) {
-      gBleKeyboard.sendReport(&report);
-      delay(kPressHoldMs + 7);
-      gBleKeyboard.sendReport(&report);
-      delay(kPressHoldMs + 7);
-      return true;
-    }
-    const uint32_t conf0 = gBleConfCount, fail0 = gBleConfFail;
-    gBleKeyboard.sendReport(&report);
-    if (!gBleConfSeen && attempt == 0 && conf0 == 0) {
-      // stack has never confirmed anything yet: give it time to show it does
-      const uint32_t t = millis();
-      while (gBleConfCount == conf0 && millis() - t < 300) delay(1);
-      if (gBleConfCount == conf0) {
-        // no confirmations from this stack: fall back to sending twice
-        gBleConfUnsupported = true;
-        Serial.println("[BLE] no send confirmations - sending each key state twice");
-        delay(kPressHoldMs);
-        gBleKeyboard.sendReport(&report);
-        delay(kPressHoldMs);
-        return true;
-      }
-    }
-    const uint32_t t = millis();
-    while (gBleConfCount == conf0 && millis() - t < 150) delay(1);
-    if (gBleConfCount != conf0) gBleConfSeen = true;
-    if (gBleConfCount != conf0 && gBleConfFail == fail0) {
-      delay(kPressHoldMs);
-      return true;
-    }
-    ++gBleResends;
-    Serial.printf("[BLE] report not confirmed, resending (%lu)\n", static_cast<unsigned long>(gBleResends));
-    delay(20);
-  }
-  return false;
-}
+bool sendKeyState(uint8_t modifiers, uint8_t usage) { return kb::sendState(modifiers, usage); }
 
 // One character = (shift down) -> key down -> all up, each state confirmed.
 void typeChar(char c) {
   bool shift = false;
   const uint8_t usage = hidUsage(c, shift);
   if (usage == 0) return;
-  if (gHostCapsLock && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) shift = !shift;  // PC has Caps Lock on
+  if (kb::capsLock() && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) shift = !shift;  // PC has Caps Lock on
   const uint8_t mods = shift ? kHidShift : 0;
   if (mods) sendKeyState(mods, 0);
   sendKeyState(mods, usage);
@@ -970,7 +856,7 @@ void typeLogOverBleKeyboard() {
   // key is still held down, which spams autorepeat forever - this one
   // call matters far more than any other, so retry it.
   for (int attempt = 0; attempt < 3; ++attempt) {
-    gBleKeyboard.releaseAll();
+    kb::sendState(0, 0);
     delay(15);
   }
   gTypingInProgress = false;
@@ -1003,10 +889,10 @@ void pollExportButton() {
     if (bleReady()) {
       gTypingInProgress = true;
       gExportAborted = false;
-      const uint32_t r0 = gBleResends;
+      const uint32_t r0 = kb::resends();
       typeCharByChar("RFID-TEST-123\n");
       gTypingInProgress = false;
-      gStatusMessage = "No data - typed RFID-TEST-123 (fix:" + String(gBleResends - r0) + ")";
+      gStatusMessage = "No data - typed RFID-TEST-123 (fix:" + String(kb::resends() - r0) + ")";
     } else {
       gStatusMessage = "No data to export";
     }
@@ -1018,8 +904,8 @@ void pollExportButton() {
   if (!bleReady()) {
     // Nothing would reach the PC: say so and keep the log for the next try
     // (this used to report "Exported" and drop the rows).
-    gStatusMessage = gBleAuthFailed ? "Pair FAILED: forget RFID-Scanner on phone/PC, pair again"
-                     : gBleKeyboard.isConnected() ? "Keyboard pairing... wait" : "Keyboard NOT linked - pair RFID-Scanner";
+    gStatusMessage = kb::authFailed() ? "Pair FAILED: forget RFID-Scanner on phone/PC, pair again"
+                     : kb::connected() ? "Keyboard pairing... wait" : "Keyboard NOT linked - pair RFID-Scanner";
     Serial.println("[EXPORT] refused: BLE keyboard not connected");
     gStatusMessageUntilMs = now + kStatusMessageMs * 2;
     gScreenDirty = true;
@@ -1048,7 +934,7 @@ void pollExportButton() {
 
   gExportLogSize = 0; // next batch starts fresh
   gStatusMessage = "Exported " + String(exported) + " rows" +
-      (gBleConfUnsupported ? String(" (x2 mode)") : String(" fix:") + String(gBleResends));
+      String(" fix:") + String(kb::resends());
   Serial.printf("[EXPORT] live mode on, sent %u rows\n", static_cast<unsigned>(exported));
   gStatusMessageUntilMs = millis() + kStatusMessageMs;
   gScreenDirty = true;
@@ -1240,7 +1126,7 @@ void redraw() {
   gScreen.setTextColor(TFT_WHITE, TFT_BLACK);
   gScreen.drawString("RFID Monitor", 4, 2, 2);
 
-  gScreen.fillCircle(220, 8, 4, bleReady() ? TFT_GREEN : (gBleKeyboard.isConnected() ? TFT_ORANGE : TFT_DARKGREY));
+  gScreen.fillCircle(220, 8, 4, bleReady() ? TFT_GREEN : (kb::connected() ? TFT_ORANGE : TFT_DARKGREY));
 
   // Pi link: LINKED = valid frame within the timeout, GARBLED = bytes are
   // arriving but none parse (check baud/polarity/noise), NO LINK = silence.
@@ -1267,15 +1153,15 @@ void redraw() {
 
   drawFooterStatusLine(4, 113);
 
-  gScreen.setTextColor(bleReady() ? TFT_GREEN : (gBleKeyboard.isConnected() ? TFT_ORANGE : TFT_DARKGREY), TFT_BLACK);
+  gScreen.setTextColor(bleReady() ? TFT_GREEN : (kb::connected() ? TFT_ORANGE : TFT_DARKGREY), TFT_BLACK);
   String linkLine = bleReady() ? "Keyboard linked"
-                  : gBleAuthFailed ? "Pair FAILED - forget & pair again"
-                  : (gBleKeyboard.isConnected() ? "Keyboard pairing..." : "Keyboard waiting...");
-  if (gBleKeyboard.isConnected()) {
+                  : kb::authFailed() ? "Pair FAILED - forget & pair again"
+                  : (kb::connected() ? "Keyboard pairing..." : "Keyboard waiting...");
+  if (kb::connected()) {
     // diagnostics: A auth (1 ok, 0 none, -1 fail), S subscriptions by the
     // phone/PC, C reports confirmed sent, F failed, R resent
-    linkLine += " A" + String(gBleAuthState) + " S" + String(gBleSubscribes) + " C" + String(gBleConfCount) +
-                " F" + String(gBleConfFail) + " R" + String(gBleResends);
+    linkLine += " W" + String(gBadLines) + " A" + String(kb::authState()) + " S" + String(kb::subscribed() ? 1 : 0) + " C" + String(kb::sent()) +
+                " R" + String(kb::resends());
   }
 
   gScreen.drawString(linkLine, 4, 124, 1);
@@ -1314,25 +1200,7 @@ void setup() {
   gScreen.createSprite(240, 135);
   gScreen.setSwapBytes(true);
 
-  gBleKeyboard.begin();
-  BLEDevice::setCustomGattsHandler(bleGattsHook);  // confirmations for reliable typing
-  BLEDevice::setCustomGapHandler(bleGapHook);      // pairing/encryption finished
-  {
-    // "Just Works" bonding with Secure Connections and no MITM: the library
-    // asks for MITM, which a keypad-less device cannot do; some Android
-    // phones then pair half-way and never take the keys.
-    esp_ble_auth_req_t auth = ESP_LE_AUTH_REQ_SC_BOND;
-    esp_ble_io_cap_t iocap = ESP_IO_CAP_NONE;
-    uint8_t keySize = 16;
-    uint8_t initKey = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
-    uint8_t rspKey = ESP_BLE_ENC_KEY_MASK | ESP_BLE_ID_KEY_MASK;
-    esp_ble_gap_set_security_param(ESP_BLE_SM_AUTHEN_REQ_MODE, &auth, sizeof(auth));
-    esp_ble_gap_set_security_param(ESP_BLE_SM_IOCAP_MODE, &iocap, sizeof(iocap));
-    esp_ble_gap_set_security_param(ESP_BLE_SM_MAX_KEY_SIZE, &keySize, sizeof(keySize));
-    esp_ble_gap_set_security_param(ESP_BLE_SM_SET_INIT_KEY, &initKey, sizeof(initKey));
-    esp_ble_gap_set_security_param(ESP_BLE_SM_SET_RSP_KEY, &rspKey, sizeof(rspKey));
-  }
-  gBleKeyboard.setDelay(10);  // pause after every HID report the library sends
+  kb::begin(kBleKeyboardName);
   // Default HW RX buffer is 256 bytes, which a several-second BLE-keyboard
   // export easily outlasts even with the mid-type draining above - a bigger
   // buffer gives that draining more slack before bytes actually get lost.

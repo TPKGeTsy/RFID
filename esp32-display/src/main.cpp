@@ -36,6 +36,7 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#include <BLEDevice.h>
 #include <BleKeyboard.h>
 #include <TFT_eSPI.h>
 #include <Update.h>
@@ -85,9 +86,9 @@ constexpr size_t kMaxExportEntries = 512;
 // A BLE notify that hits a busy link is dropped without retry: a lost
 // press = missing letter, a lost release = the next identical letter or
 // the Enter does not register. Slower here = nothing lost.
-constexpr uint32_t kPressHoldMs = 15;  // press -> release
-constexpr uint32_t kKeyDelayMs = 30;   // after every release
-constexpr uint32_t kLineDelayMs = 120; // after every Enter
+constexpr uint32_t kPressHoldMs = 8;   // after each confirmed key state
+constexpr uint32_t kKeyDelayMs = 10;   // after every character
+constexpr uint32_t kLineDelayMs = 80;  // after every Enter
 constexpr uint32_t kColumnDelayMs = 0; // extra pause after each line typed over the BLE keyboard (0 = as fast as the BLE pacing allows)
 
 BleKeyboard gBleKeyboard(kBleKeyboardName, "LilyGo", 100);
@@ -309,7 +310,13 @@ void handleScanResult(JsonDocument &doc) {
 
 void handleStatus(JsonDocument &doc) {
   gStatus.deviceId = String((const char *)(doc["device_id"] | gStatus.deviceId.c_str()));
+  const uint8_t wasState = gStatus.scanState;
   gStatus.scanState = doc["scan_state"] | gStatus.scanState;
+  if (wasState == 1 && gStatus.scanState != 1 && !gTypingInProgress) {
+    // stopped from anywhere (web, Pi): live typing ends like with the red button,
+    // so a later start from the web does not suddenly type into the PC
+    gLiveExportActive = false;
+  }
   const char *errorText = doc["error_text"] | "";
   gStatus.hasError = gStatus.scanState == 3 && strlen(errorText) > 0;
   gStatus.errorText = errorText;
@@ -324,6 +331,7 @@ void handleError(JsonDocument &doc) {
 
 // "Clear" pressed on the Pi web page: same as holding yellow here.
 void handleRemoteClear() {
+  gLiveExportActive = false;
   gExportLogSize = 0;
   clearTyped();
   for (uint8_t channel = 1; channel <= 2; ++channel) gChannels[channel] = ChannelState{};
@@ -637,7 +645,8 @@ void mirrorButtonEchoes() {
 
   // No link to the Pi yet (just powered on) or lost: blink all four
   // together until the Pi answers.
-  const bool piLinked = gHeardPiFrame && nowMs - gLastPiFrameMs < kPiLinkTimeoutMs;
+  // 5 s (not the 2 s screen timeout) so a few lost pings never flash the panel
+  const bool piLinked = gHeardPiFrame && nowMs - gLastPiFrameMs < 5000;
   if (!piLinked) {
     const bool on = (nowMs / 300) % 2;
     setLights(on, on, on, on);
@@ -723,37 +732,136 @@ void exportYield() {
   }
 }
 
-bool needsShift(uint8_t c) {
-  return (c >= 'A' && c <= 'Z') || strchr("!@#$%^&*()_+{}|:\"<>?~", c) != nullptr;
+// ---------------------------------------------------------------------------
+// Reliable BLE typing.
+// A HID keyboard report is the full "keys held now" state, so sending the
+// same report twice is harmless. Each report is therefore sent and then
+// confirmed: Bluedroid raises ESP_GATTS_CONF_EVT for every notification it
+// actually handed to the radio link (BLE itself then retransmits until the
+// PC has it). No confirmation, or a failed one = send that report again.
+// That is what dropped letters / missing Enter came from: reports the BLE
+// stack threw away when its queue was full.
+volatile uint32_t gBleConfCount = 0;
+volatile uint32_t gBleConfFail = 0;
+volatile bool gBleCongested = false;
+volatile bool gHostCapsLock = false;
+bool gBleConfSeen = false;      // false until the stack has confirmed one report
+bool gBleConfUnsupported = false;  // stack never confirms: send each state twice instead
+uint32_t gBleResends = 0;
+
+void bleGattsHook(esp_gatts_cb_event_t event, esp_gatt_if_t, esp_ble_gatts_cb_param_t *param) {
+  if (event == ESP_GATTS_CONF_EVT) {
+    if (param->conf.status != ESP_GATT_OK && param->conf.status != ESP_GATT_CONGESTED) ++gBleConfFail;
+    ++gBleConfCount;
+  } else if (event == ESP_GATTS_CONGEST_EVT) {
+    gBleCongested = param->congest.congested;
+  } else if (event == ESP_GATTS_WRITE_EVT && param->write.len == 1 && !param->write.is_prep) {
+    // the only 1-byte write a keyboard gets is the PC's LED report
+    gHostCapsLock = (param->write.value[0] & 0x02) != 0;
+  }
 }
 
-void tapKey(uint8_t key) {
-  // Shift goes down in its own report first: a report that adds shift and
-  // the key at once is sometimes read as the key only, or not at all.
-  if (key < 128 && needsShift(key)) {
-    gBleKeyboard.press(KEY_LEFT_SHIFT);
-    delay(kPressHoldMs);
+constexpr uint8_t kHidShift = 0x02;
+
+// US-layout HID usage for printable ASCII; returns 0 if not typeable.
+uint8_t hidUsage(char c, bool &shift) {
+  shift = false;
+  if (c >= 'a' && c <= 'z') return 0x04 + (c - 'a');
+  if (c >= 'A' && c <= 'Z') { shift = true; return 0x04 + (c - 'A'); }
+  if (c >= '1' && c <= '9') return 0x1E + (c - '1');
+  switch (c) {
+    case '0': return 0x27;
+    case '\n': return 0x28;
+    case '\t': return 0x2B;
+    case ' ': return 0x2C;
+    case '-': return 0x2D;  case '_': shift = true; return 0x2D;
+    case '=': return 0x2E;  case '+': shift = true; return 0x2E;
+    case '[': return 0x2F;  case '{': shift = true; return 0x2F;
+    case ']': return 0x30;  case '}': shift = true; return 0x30;
+    case '\\': return 0x31; case '|': shift = true; return 0x31;
+    case ';': return 0x33;  case ':': shift = true; return 0x33;
+    case '\'': return 0x34; case '"': shift = true; return 0x34;
+    case '`': return 0x35;  case '~': shift = true; return 0x35;
+    case ',': return 0x36;  case '<': shift = true; return 0x36;
+    case '.': return 0x37;  case '>': shift = true; return 0x37;
+    case '/': return 0x38;  case '?': shift = true; return 0x38;
+    case '!': shift = true; return 0x1E;
+    case '@': shift = true; return 0x1F;
+    case '#': shift = true; return 0x20;
+    case '$': shift = true; return 0x21;
+    case '%': shift = true; return 0x22;
+    case '^': shift = true; return 0x23;
+    case '&': shift = true; return 0x24;
+    case '*': shift = true; return 0x25;
+    case '(': shift = true; return 0x26;
+    case ')': shift = true; return 0x27;
+    default: return 0;
   }
-  gBleKeyboard.press(key);
-  delay(kPressHoldMs);
-  gBleKeyboard.releaseAll();  // releaseAll = one "nothing held" report, also clears a stuck key
-  delay(kKeyDelayMs);
+}
+
+// Sends one keyboard state and waits until the BLE stack confirms it,
+// resending (harmless, same state) up to 6 times.
+bool sendKeyState(uint8_t modifiers, uint8_t usage) {
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    if (!gBleKeyboard.isConnected()) return false;
+    const uint32_t waitStart = millis();
+    while (gBleCongested && millis() - waitStart < 300) delay(2);
+    KeyReport report = {};
+    report.modifiers = modifiers;
+    report.keys[0] = usage;
+    if (gBleConfUnsupported) {
+      gBleKeyboard.sendReport(&report);
+      delay(kPressHoldMs + 7);
+      gBleKeyboard.sendReport(&report);
+      delay(kPressHoldMs + 7);
+      return true;
+    }
+    const uint32_t conf0 = gBleConfCount, fail0 = gBleConfFail;
+    gBleKeyboard.sendReport(&report);
+    if (!gBleConfSeen && attempt == 0 && conf0 == 0) {
+      // stack has never confirmed anything yet: give it time to show it does
+      const uint32_t t = millis();
+      while (gBleConfCount == conf0 && millis() - t < 300) delay(1);
+      if (gBleConfCount == conf0) {
+        // no confirmations from this stack: fall back to sending twice
+        gBleConfUnsupported = true;
+        Serial.println("[BLE] no send confirmations - sending each key state twice");
+        delay(kPressHoldMs);
+        gBleKeyboard.sendReport(&report);
+        delay(kPressHoldMs);
+        return true;
+      }
+    }
+    const uint32_t t = millis();
+    while (gBleConfCount == conf0 && millis() - t < 150) delay(1);
+    if (gBleConfCount != conf0) gBleConfSeen = true;
+    if (gBleConfCount != conf0 && gBleConfFail == fail0) {
+      delay(kPressHoldMs);
+      return true;
+    }
+    ++gBleResends;
+    Serial.printf("[BLE] report not confirmed, resending (%lu)\n", static_cast<unsigned long>(gBleResends));
+    delay(20);
+  }
+  return false;
+}
+
+// One character = (shift down) -> key down -> all up, each state confirmed.
+void typeChar(char c) {
+  bool shift = false;
+  const uint8_t usage = hidUsage(c, shift);
+  if (usage == 0) return;
+  if (gHostCapsLock && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) shift = !shift;  // PC has Caps Lock on
+  const uint8_t mods = shift ? kHidShift : 0;
+  if (mods) sendKeyState(mods, 0);
+  sendKeyState(mods, usage);
+  sendKeyState(0, 0);
+  delay(c == '\n' ? kLineDelayMs : kKeyDelayMs);
 }
 
 void typeCharByChar(const String &text) {
   for (size_t i = 0; i < text.length() && !gExportAborted; ++i) {
-    if (text[i] == '\n') {
-      // Make sure nothing is left "held" before Enter, then send Enter
-      // as its own clean press/release and release again: a lost release
-      // report is what makes Windows auto-repeat Enter forever.
-      gBleKeyboard.releaseAll();
-      delay(kKeyDelayMs);
-      tapKey(KEY_RETURN);
-      gBleKeyboard.releaseAll();
-      delay(kLineDelayMs);
-    } else {
-      tapKey(static_cast<uint8_t>(text[i]));
-    }
+    typeChar(text[i]);
     // This runs with gTypingInProgress already set by the caller, so any
     // scan_result read here queues into gPendingLiveRows instead of typing
     // (see applyTagReading) - this just keeps the wire UART's hardware RX
@@ -881,7 +989,8 @@ void pollExportButton() {
   }
 
   gExportLogSize = 0; // next batch starts fresh
-  gStatusMessage = "Exported " + String(exported) + " rows";
+  gStatusMessage = "Exported " + String(exported) + " rows" +
+      (gBleConfUnsupported ? String(" (x2 mode)") : String(" fix:") + String(gBleResends));
   Serial.printf("[EXPORT] live mode on, sent %u rows\n", static_cast<unsigned>(exported));
   gStatusMessageUntilMs = millis() + kStatusMessageMs;
   gScreenDirty = true;
@@ -914,6 +1023,7 @@ void pollClearButton() {
   }
 
   sendScanControl("reset");
+  gLiveExportActive = false;
   gFlashStartMs = millis() | 1;
   gExportLogSize = 0;
   for (uint8_t channel = 1; channel <= 2; ++channel) {
@@ -1134,6 +1244,7 @@ void setup() {
   gScreen.setSwapBytes(true);
 
   gBleKeyboard.begin();
+  BLEDevice::setCustomGattsHandler(bleGattsHook);  // confirmations for reliable typing
   gBleKeyboard.setDelay(10);  // pause after every HID report the library sends
   // Default HW RX buffer is 256 bytes, which a several-second BLE-keyboard
   // export easily outlasts even with the mid-type draining above - a bigger

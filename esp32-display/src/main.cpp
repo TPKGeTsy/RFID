@@ -744,6 +744,8 @@ void exportYield() {
 // stack threw away when its queue was full.
 volatile uint32_t gBleConfCount = 0;
 volatile uint32_t gBleConfFail = 0;
+volatile uint32_t gBleSubscribes = 0;  // CCCD writes from the phone/PC (it turned notifications on)
+volatile int8_t gBleAuthState = 0;     // 0 none yet, 1 ok, -1 failed (shown on screen)
 volatile bool gBleCongested = false;
 volatile bool gHostCapsLock = false;
 bool gBleConfSeen = false;      // false until the stack has confirmed one report
@@ -767,6 +769,7 @@ void bleGapHook(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param_t *param) {
   if (event == ESP_GAP_BLE_AUTH_CMPL_EVT) {
     gBleAuthOk = param->ble_security.auth_cmpl.success;
     gBleAuthFailed = !gBleAuthOk;
+    gBleAuthState = gBleAuthOk ? 1 : -1;
     gBleAuthMs = millis();
     if (!gBleAuthOk) {
       // drop our half of the old pairing so the next attempt starts clean
@@ -784,6 +787,8 @@ void bleGattsHook(esp_gatts_cb_event_t event, esp_gatt_if_t, esp_ble_gatts_cb_pa
   } else if (event == ESP_GATTS_CONNECT_EVT) {
     gBleAuthOk = false;
     gBleAuthFailed = false;
+    gBleAuthState = 0;
+    gBleSubscribes = 0;
     gBleConnectMs = millis() | 1;
     gBleCongested = false;
   } else if (event == ESP_GATTS_DISCONNECT_EVT) {
@@ -794,6 +799,8 @@ void bleGattsHook(esp_gatts_cb_event_t event, esp_gatt_if_t, esp_ble_gatts_cb_pa
   } else if (event == ESP_GATTS_WRITE_EVT && param->write.len == 1 && !param->write.is_prep) {
     // the only 1-byte write a keyboard gets is the PC's LED report
     gHostCapsLock = (param->write.value[0] & 0x02) != 0;
+  } else if (event == ESP_GATTS_WRITE_EVT && param->write.len == 2 && !param->write.is_prep) {
+    if (param->write.value[0] & 0x01) ++gBleSubscribes;  // notifications enabled on a characteristic
   }
 }
 
@@ -1264,6 +1271,12 @@ void redraw() {
   String linkLine = bleReady() ? "Keyboard linked"
                   : gBleAuthFailed ? "Pair FAILED - forget & pair again"
                   : (gBleKeyboard.isConnected() ? "Keyboard pairing..." : "Keyboard waiting...");
+  if (gBleKeyboard.isConnected()) {
+    // diagnostics: A auth (1 ok, 0 none, -1 fail), S subscriptions by the
+    // phone/PC, C reports confirmed sent, F failed, R resent
+    linkLine += " A" + String(gBleAuthState) + " S" + String(gBleSubscribes) + " C" + String(gBleConfCount) +
+                " F" + String(gBleConfFail) + " R" + String(gBleResends);
+  }
 
   gScreen.drawString(linkLine, 4, 124, 1);
 

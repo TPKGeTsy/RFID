@@ -36,8 +36,10 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <BleKeyboard.h>
+#include "rfid_kb.h"
 #include <TFT_eSPI.h>
+#include <Update.h>
+#include "mbedtls/base64.h"
 
 namespace {
 
@@ -69,7 +71,7 @@ constexpr uint8_t kWireRxPin = 39;
 constexpr uint8_t kWireTxPin = 13;
 constexpr uint32_t kWireBaud = 57600;
 
-constexpr size_t kLineBufferSize = 512;
+constexpr size_t kLineBufferSize = 1024;  // fits one OTA data line (512 bytes as base64 + JSON)
 constexpr uint32_t kDebounceMs = 250;
 constexpr uint32_t kChannelPinDebounceMs = 30;
 constexpr uint32_t kStaleTagMs = 5000;
@@ -77,9 +79,17 @@ constexpr uint32_t kPeriodicRedrawMs = 500;
 constexpr uint32_t kStatusMessageMs = 3000;
 constexpr uint32_t kClearHoldMs = 1500;
 constexpr size_t kMaxExportEntries = 512;
+// BLE HID pacing. Typing faster than the BLE link delivers reports drops
+// key-up/shift reports on the PC: lost letters, wrong case, stuck keys.
+// Each key = separate press and release reports, each followed by a pause.
+// A BLE notify that hits a busy link is dropped without retry: a lost
+// press = missing letter, a lost release = the next identical letter or
+// the Enter does not register. Slower here = nothing lost.
+constexpr uint32_t kPressHoldMs = 8;   // after each confirmed key state
+constexpr uint32_t kKeyDelayMs = 10;   // after every character
+constexpr uint32_t kLineDelayMs = 80;  // after every Enter
 constexpr uint32_t kColumnDelayMs = 0; // extra pause after each line typed over the BLE keyboard (0 = as fast as the BLE pacing allows)
 
-BleKeyboard gBleKeyboard(kBleKeyboardName, "LilyGo", 100);
 HardwareSerial gWireSerial(2);
 TFT_eSPI gTft;
 TFT_eSprite gScreen(&gTft);
@@ -93,6 +103,7 @@ size_t gWireLineLength = 0;
 // is queued here instead of typing it right away, which would otherwise
 // recurse back into the typing code from inside its own delay.
 volatile bool gTypingInProgress = false;
+inline bool bleReady() { return kb::ready(); }
 String gPendingLiveRows;
 
 // Link health to the Pi, for the header indicator: the last time any byte
@@ -102,7 +113,7 @@ uint32_t gLastPiByteMs = 0;
 uint32_t gLastPiFrameMs = 0;
 bool gHeardPiByte = false;
 bool gHeardPiFrame = false;
-constexpr uint32_t kPiLinkTimeoutMs = 2000;
+constexpr uint32_t kPiLinkTimeoutMs = 4000;  // Pi pings every 0.5 s: 8 lost in a row before warning
 
 // Batch-export progress, shown on screen while the (slow) typing runs.
 // White toggles gExportPaused mid-typing; red sets gExportAborted.
@@ -155,6 +166,7 @@ uint32_t gLastExportButtonMs = 0;
 uint32_t gLastControlButtonMs = 0;
 uint32_t gYellowPressStartMs = 0;
 bool gYellowHoldHandled = false;
+uint32_t gFlashStartMs = 0;  // != 0: all four lights blink twice fast (log cleared)
 String gStatusMessage;
 uint32_t gStatusMessageUntilMs = 0;
 
@@ -162,6 +174,29 @@ uint32_t gStatusMessageUntilMs = 0;
 // new tag reported by the Pi is typed into the BLE keyboard live, one by
 // one, instead of waiting for the next export button press.
 bool gLiveExportActive = false;
+
+// EPCs already typed since the last export press, so live mode types each
+// tag ONCE. The Pi reports every single read (several per second per tag);
+// typing on each of them is what spammed the PC with endless code+Enter.
+constexpr size_t kMaxTyped = 512;
+char gTyped[kMaxTyped][25];
+size_t gTypedCount = 0;
+void clearTyped() { gTypedCount = 0; }
+bool wasTyped(const char *epc) {
+  for (size_t i = 0; i < gTypedCount; ++i)
+    if (strcmp(gTyped[i], epc) == 0) return true;
+  return false;
+}
+// Returns true if newly added (= should be typed now).
+bool markTyped(const char *epc) {
+  if (wasTyped(epc)) return false;
+  if (gTypedCount < kMaxTyped) {
+    strncpy(gTyped[gTypedCount], epc, sizeof(gTyped[0]) - 1);
+    gTyped[gTypedCount][sizeof(gTyped[0]) - 1] = '\0';
+    ++gTypedCount;
+  }
+  return true;
+}
 
 // Feedback read back from the four optocoupler outputs. Captured each
 // loop; not yet wired to any display or outbound message.
@@ -233,7 +268,7 @@ void applyTagReading(uint8_t antenna, const char *epc, int rssi, uint32_t count)
     gScreenDirty = true;
   }
 
-  if (gLiveExportActive && gBleKeyboard.isConnected()) {
+  if (gLiveExportActive && bleReady() && markTyped(epc)) {
     String row = String(epc) + '\n'; // EPC only, like a barcode/QR scanner: code then Enter
     if (gTypingInProgress) {
       // A type (single row or full-table export) is already running and is
@@ -251,9 +286,22 @@ void applyTagReading(uint8_t antenna, const char *epc, int rssi, uint32_t count)
   }
 }
 
+uint32_t otaCrc32(const uint8_t *data, size_t len);
+uint32_t gBadLines = 0;
+
 void handleScanResult(JsonDocument &doc) {
   int antenna = doc["antenna"] | 0;
   const char *epc = doc["epc"] | "";
+  // Newer Pi software adds a CRC of the EPC text: a byte lost on the wire
+  // would otherwise log/type a wrong code (e.g. "DENSIT-059") as a new tag.
+  if (doc["c"].is<uint32_t>()) {
+    const uint32_t want = doc["c"].as<uint32_t>();
+    if (otaCrc32(reinterpret_cast<const uint8_t *>(epc), strlen(epc)) != want) {
+      ++gBadLines;
+      Serial.printf("[WIRE] scan_result CRC mismatch (%lu so far): %s\n", static_cast<unsigned long>(gBadLines), epc);
+      return;
+    }
+  }
   int rssi = doc["rssi"] | 0;
   uint32_t count = doc["count"] | 1;
   applyTagReading(static_cast<uint8_t>(antenna), epc, rssi, count);
@@ -261,7 +309,13 @@ void handleScanResult(JsonDocument &doc) {
 
 void handleStatus(JsonDocument &doc) {
   gStatus.deviceId = String((const char *)(doc["device_id"] | gStatus.deviceId.c_str()));
+  const uint8_t wasState = gStatus.scanState;
   gStatus.scanState = doc["scan_state"] | gStatus.scanState;
+  if (wasState == 1 && gStatus.scanState != 1 && !gTypingInProgress) {
+    // stopped from anywhere (web, Pi): live typing ends like with the red button,
+    // so a later start from the web does not suddenly type into the PC
+    gLiveExportActive = false;
+  }
   const char *errorText = doc["error_text"] | "";
   gStatus.hasError = gStatus.scanState == 3 && strlen(errorText) > 0;
   gStatus.errorText = errorText;
@@ -274,6 +328,19 @@ void handleError(JsonDocument &doc) {
   gScreenDirty = true;
 }
 
+// "Clear" pressed on the Pi web page: same as holding yellow here.
+void handleRemoteClear() {
+  gLiveExportActive = false;
+  gExportLogSize = 0;
+  clearTyped();
+  for (uint8_t channel = 1; channel <= 2; ++channel) gChannels[channel] = ChannelState{};
+  gFlashStartMs = millis() | 1;
+  gStatusMessage = "Log cleared (web)";
+  gStatusMessageUntilMs = millis() + kStatusMessageMs;
+  gScreenDirty = true;
+  Serial.println("[RESET] cleared by the Pi web page");
+}
+
 void handlePing() {
   JsonDocument reply;
   reply["type"] = "pong";
@@ -282,11 +349,194 @@ void handlePing() {
   sendJsonToPi(reply);
 }
 
+// ---------------------------------------------------------------------
+// Firmware update over the RS-422 wire (no USB needed once this firmware
+// is on the board). The Pi drives it, one acknowledged chunk at a time:
+//   Pi  -> {"type":"ota_begin","size":N,"baud":230400}
+//   ESP -> {"type":"ota_ack","seq":-1,"ok":true}   (then both switch baud)
+//   Pi  -> {"type":"ota_sync"}                      at the new baud
+//   ESP -> {"type":"ota_ack","seq":-2,"ok":true}
+//   Pi  -> {"type":"ota_data","seq":k,"crc":C,"d":"<base64, <=512 bytes>"}
+//   ESP -> {"type":"ota_ack","seq":k,"ok":true}     (or ok:false + msg)
+//   Pi  -> {"type":"ota_end"}  -> ESP verifies, acks seq -3, reboots
+// If the Pi goes quiet for kOtaTimeoutMs the update is aborted, the old
+// firmware keeps running and the link drops back to kWireBaud.
+constexpr uint32_t kOtaTimeoutMs = 8000;
+bool gOtaActive = false;
+size_t gOtaSize = 0;
+size_t gOtaWritten = 0;
+int32_t gOtaNextSeq = 0;
+uint32_t gOtaLastRxMs = 0;
+uint32_t gOtaBaud = kWireBaud;
+
+uint32_t otaCrc32(const uint8_t *data, size_t len) {
+  uint32_t crc = 0xFFFFFFFFu;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; ++b) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+
+void otaReply(int32_t seq, bool ok, const char *msg = nullptr) {
+  JsonDocument doc;
+  doc["type"] = "ota_ack";
+  doc["seq"] = seq;
+  doc["ok"] = ok;
+  if (msg) doc["msg"] = msg;
+  sendJsonToPi(doc);
+}
+
+void otaSetBaud(uint32_t baud) {
+  if (baud == gOtaBaud) return;
+  gWireSerial.flush();  // let the last reply leave at the old speed
+  delay(20);
+  gWireSerial.updateBaudRate(baud);
+  gOtaBaud = baud;
+}
+
+// The 240x135 screen sprite takes ~64 KB of RAM. With BLE running there may
+// not be 4 KB left for the update buffer ("refused: No Error"), so the
+// sprite is freed for the update and drawn straight to the TFT meanwhile.
+void otaFreeScreen() {
+  if (gScreen.created()) gScreen.deleteSprite();
+}
+
+void otaRestoreScreen() {
+  if (!gScreen.created()) {
+    gScreen.createSprite(240, 135);
+    gScreen.setSwapBytes(true);
+  }
+}
+
+void otaStop(const char *why) {
+  Update.abort();
+  gOtaActive = false;
+  otaSetBaud(kWireBaud);
+  otaRestoreScreen();
+  gStatusMessage = String("Update stopped: ") + why;
+  gStatusMessageUntilMs = millis() + 10000;
+  gScreenDirty = true;
+  Serial.printf("[OTA] stopped: %s\n", why);
+}
+
+void drawOtaScreen(bool full = false) {
+  // drawn directly on the TFT (the sprite is freed during an update)
+  if (full) {
+    gTft.fillScreen(TFT_BLACK);
+    gTft.setTextColor(TFT_WHITE, TFT_BLACK);
+    gTft.setTextDatum(TL_DATUM);
+    gTft.drawString("Updating firmware...", 8, 10, 2);
+    gTft.drawRect(8, 50, 224, 22, TFT_WHITE);
+    gTft.drawString("Do not power off", 8, 108, 2);
+  }
+  const int pct = gOtaSize ? static_cast<int>(gOtaWritten * 100 / gOtaSize) : 0;
+  gTft.fillRect(10, 52, 220 * pct / 100, 18, TFT_GREEN);
+  gTft.setTextColor(TFT_WHITE, TFT_BLACK);
+  gTft.drawString(String(pct) + "%  " + String(gOtaWritten / 1024) + "/" + String(gOtaSize / 1024) + " KB    ", 8, 82, 2);
+}
+
+// Returns true if the line was an OTA message (handled here).
+bool handleOta(JsonDocument &doc, const char *type) {
+  if (strncmp(type, "ota_", 4) != 0) return false;
+  gOtaLastRxMs = millis();
+
+  if (strcmp(type, "ota_begin") == 0) {
+    Update.abort();  // also clears a half-started update ("already running")
+    gLiveExportActive = false;  // no keyboard typing during an update
+    gOtaSize = doc["size"] | 0;
+    const uint32_t baud = doc["baud"] | kWireBaud;
+    gOtaWritten = 0;
+    gOtaNextSeq = 0;
+    otaFreeScreen();
+    if (gOtaSize == 0 || !Update.begin(gOtaSize, U_FLASH)) {
+      gOtaActive = false;
+      String why = gOtaSize == 0 ? String("size missing") : String(Update.errorString());
+      if (gOtaSize != 0 && !Update.hasError())
+        why = "no memory: free " + String(ESP.getFreeHeap()) + " largest " + String(ESP.getMaxAllocHeap());
+      otaReply(-1, false, why.c_str());
+      otaRestoreScreen();
+      gScreenDirty = true;
+      return true;
+    }
+    gOtaActive = true;
+    otaReply(-1, true);
+    otaSetBaud(baud);
+    drawOtaScreen(true);
+    return true;
+  }
+  if (strcmp(type, "ota_sync") == 0) {
+    otaReply(-2, gOtaActive, gOtaActive ? nullptr : "not started");
+    return true;
+  }
+  if (strcmp(type, "ota_abort") == 0) {
+    otaStop("aborted by Pi");
+    return true;
+  }
+  if (!gOtaActive) {
+    otaReply(doc["seq"] | -9, false, "not started");
+    return true;
+  }
+  if (strcmp(type, "ota_data") == 0) {
+    const int32_t seq = doc["seq"] | -9;
+    if (seq == gOtaNextSeq - 1) {  // our ack got lost: already written, just ack again
+      otaReply(seq, true);
+      return true;
+    }
+    if (seq != gOtaNextSeq) {
+      otaReply(seq, false, "wrong seq");
+      return true;
+    }
+    const char *b64 = doc["d"] | "";
+    static uint8_t chunk[600];
+    size_t len = 0;
+    if (mbedtls_base64_decode(chunk, sizeof(chunk), &len, reinterpret_cast<const unsigned char *>(b64), strlen(b64)) != 0 ||
+        len == 0 || otaCrc32(chunk, len) != (doc["crc"] | 0u)) {
+      otaReply(seq, false, "bad chunk");  // Pi resends it
+      return true;
+    }
+    if (Update.write(chunk, len) != len) {
+      otaReply(seq, false, Update.errorString());
+      otaStop("flash write failed");
+      return true;
+    }
+    gOtaWritten += len;
+    ++gOtaNextSeq;
+    otaReply(seq, true);
+    static uint32_t lastDraw = 0;
+    if (millis() - lastDraw > 400) {
+      lastDraw = millis();
+      drawOtaScreen();
+    }
+    return true;
+  }
+  if (strcmp(type, "ota_end") == 0) {
+    if (gOtaWritten != gOtaSize || !Update.end(true)) {
+      otaReply(-3, false, gOtaWritten != gOtaSize ? "size mismatch" : Update.errorString());
+      otaStop("verify failed");
+      return true;
+    }
+    otaReply(-3, true);
+    gWireSerial.flush();
+    gTft.fillScreen(TFT_BLACK);
+    gTft.setTextColor(TFT_GREEN, TFT_BLACK);
+    gTft.drawString("Update OK - restarting", 8, 55, 2);
+    delay(500);
+    ESP.restart();
+  }
+  return true;
+}
+
+void pollOtaTimeout() {
+  if (gOtaActive && millis() - gOtaLastRxMs > kOtaTimeoutMs) otaStop("timeout");
+}
+
 void processLine(char *line, size_t length) {
   if (length == 0) return;
 
   JsonDocument doc;
   if (deserializeJson(doc, line, length) != DeserializationError::Ok) {
+    ++gBadLines;
     Serial.printf("[WIRE] dropped malformed line (%u bytes)\n", static_cast<unsigned>(length));
     return; // malformed frame: drop it and resync on the next newline
   }
@@ -294,6 +544,8 @@ void processLine(char *line, size_t length) {
   gHeardPiFrame = true;
 
   const char *type = doc["type"] | "";
+  if (handleOta(doc, type)) return;
+  if (gOtaActive) return;  // nothing else runs during an update
   if (strcmp(type, "scan_result") == 0) {
     handleScanResult(doc);
   } else if (strcmp(type, "status") == 0 || strcmp(type, "hello") == 0) {
@@ -302,6 +554,8 @@ void processLine(char *line, size_t length) {
     handlePing();
   } else if (strcmp(type, "error") == 0) {
     handleError(doc);
+  } else if (strcmp(type, "clear") == 0) {
+    handleRemoteClear();
   }
   // Unknown types are ignored so the schema can grow later.
 }
@@ -368,14 +622,69 @@ void pollChannelPin() {
 // all: they show which of the two mutually-exclusive states the Pi is in
 // (exactly one of them is lit at all times) - green while scanning is
 // running, red otherwise.
+void setLights(bool yellow, bool white, bool green, bool red) {
+  digitalWrite(kYellowEchoPin, yellow ? HIGH : LOW);
+  digitalWrite(kWhiteEchoPin, white ? HIGH : LOW);
+  digitalWrite(kGreenEchoPin, green ? HIGH : LOW);
+  digitalWrite(kRedEchoPin, red ? HIGH : LOW);
+}
+
 void mirrorButtonEchoes() {
+  const uint32_t nowMs = millis();
+
+  // Log cleared (yellow hold or web): all four blink twice, fast.
+  if (gFlashStartMs != 0) {
+    const uint32_t t = nowMs - gFlashStartMs;
+    if (t < 800) {
+      const bool on = (t / 200) % 2 == 0;  // on-off-on-off, 200 ms each
+      setLights(on, on, on, on);
+      return;
+    }
+    gFlashStartMs = 0;
+  }
+
+  // No link to the Pi yet (just powered on) or lost: blink all four
+  // together until the Pi answers.
+  // 5 s (not the 2 s screen timeout) so a few lost pings never flash the panel
+  const bool piLinked = gHeardPiFrame && nowMs - gLastPiFrameMs < 5000;
+  if (!piLinked) {
+    const bool on = (nowMs / 300) % 2;
+    setLights(on, on, on, on);
+    return;
+  }
+
+  // Typing over BLE: lights run round white -> yellow -> red -> green.
+  // When typing ends the run carries on until it reaches red (= stopped),
+  // so it does not just cut to red.
+  static uint32_t chaseStartMs = 0;
+  static bool chasing = false;
+  if (gTypingInProgress && !chasing) {
+    chasing = true;
+    chaseStartMs = nowMs;
+  }
+  if (chasing) {
+    const uint8_t step = ((nowMs - chaseStartMs) / 150) % 4;  // 0 white, 1 yellow, 2 red, 3 green
+    if (gTypingInProgress || step != 2) {
+      setLights(step == 1, step == 0, step == 3, step == 2);
+      return;
+    }
+    chasing = false;  // reached red after typing ended: back to normal (red = stopped)
+  }
+
   const bool running = gStatus.scanState == 1;
-  const bool yellowHeld = digitalRead(kYellowButtonPin) == LOW;
+  const bool yellowHeld = digitalRead(kYellowButtonPin) == LOW || (gYellowPressStartMs != 0 && !gYellowHoldHandled);
+
+  // Holding yellow to clear (same 1.5 s as before): red goes off, then red,
+  // +green at 1/3 and 2/3; white comes on exactly when the log is cleared
+  // (and everything blinks twice), so letting go before that = no clear.
+  if (yellowHeld && !running && gYellowPressStartMs != 0 && !gYellowHoldHandled) {
+    const uint32_t held = nowMs - gYellowPressStartMs;
+    setLights(true, false, held >= kClearHoldMs * 2 / 3, held >= kClearHoldMs / 3);
+    return;
+  }
+
   const bool whiteHeld = digitalRead(kExportButtonPin) == LOW || digitalRead(kWhiteButtonPin) == LOW;
-  digitalWrite(kYellowEchoPin, (yellowHeld && !running) ? HIGH : LOW);
-  digitalWrite(kWhiteEchoPin, (whiteHeld && !running && gExportLogSize > 0) ? HIGH : LOW);
-  digitalWrite(kGreenEchoPin, running ? HIGH : LOW);
-  digitalWrite(kRedEchoPin, running ? LOW : HIGH);
+  setLights(yellowHeld && !running, whiteHeld && !running && gExportLogSize > 0, running, !running);
 }
 
 // Feedback read back from those same four optocoupler outputs. Captured
@@ -423,10 +732,65 @@ void exportYield() {
   }
 }
 
+// Reliable BLE typing: see rfid_kb.cpp (NimBLE). Every key state is resent
+// until the stack accepts it; resending the same state is harmless.
+
+constexpr uint8_t kHidShift = 0x02;
+
+// US-layout HID usage for printable ASCII; returns 0 if not typeable.
+uint8_t hidUsage(char c, bool &shift) {
+  shift = false;
+  if (c >= 'a' && c <= 'z') return 0x04 + (c - 'a');
+  if (c >= 'A' && c <= 'Z') { shift = true; return 0x04 + (c - 'A'); }
+  if (c >= '1' && c <= '9') return 0x1E + (c - '1');
+  switch (c) {
+    case '0': return 0x27;
+    case '\n': return 0x28;
+    case '\t': return 0x2B;
+    case ' ': return 0x2C;
+    case '-': return 0x2D;  case '_': shift = true; return 0x2D;
+    case '=': return 0x2E;  case '+': shift = true; return 0x2E;
+    case '[': return 0x2F;  case '{': shift = true; return 0x2F;
+    case ']': return 0x30;  case '}': shift = true; return 0x30;
+    case '\\': return 0x31; case '|': shift = true; return 0x31;
+    case ';': return 0x33;  case ':': shift = true; return 0x33;
+    case '\'': return 0x34; case '"': shift = true; return 0x34;
+    case '`': return 0x35;  case '~': shift = true; return 0x35;
+    case ',': return 0x36;  case '<': shift = true; return 0x36;
+    case '.': return 0x37;  case '>': shift = true; return 0x37;
+    case '/': return 0x38;  case '?': shift = true; return 0x38;
+    case '!': shift = true; return 0x1E;
+    case '@': shift = true; return 0x1F;
+    case '#': shift = true; return 0x20;
+    case '$': shift = true; return 0x21;
+    case '%': shift = true; return 0x22;
+    case '^': shift = true; return 0x23;
+    case '&': shift = true; return 0x24;
+    case '*': shift = true; return 0x25;
+    case '(': shift = true; return 0x26;
+    case ')': shift = true; return 0x27;
+    default: return 0;
+  }
+}
+
+bool sendKeyState(uint8_t modifiers, uint8_t usage) { return kb::sendState(modifiers, usage); }
+
+// One character = (shift down) -> key down -> all up, each state confirmed.
+void typeChar(char c) {
+  bool shift = false;
+  const uint8_t usage = hidUsage(c, shift);
+  if (usage == 0) return;
+  if (kb::capsLock() && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) shift = !shift;  // PC has Caps Lock on
+  const uint8_t mods = shift ? kHidShift : 0;
+  if (mods) sendKeyState(mods, 0);
+  sendKeyState(mods, usage);
+  sendKeyState(0, 0);
+  delay(c == '\n' ? kLineDelayMs : kKeyDelayMs);
+}
+
 void typeCharByChar(const String &text) {
   for (size_t i = 0; i < text.length() && !gExportAborted; ++i) {
-    gBleKeyboard.print(text[i]);
-    delay(8);
+    typeChar(text[i]);
     // This runs with gTypingInProgress already set by the caller, so any
     // scan_result read here queues into gPendingLiveRows instead of typing
     // (see applyTagReading) - this just keeps the wire UART's hardware RX
@@ -476,6 +840,10 @@ void typeLogOverBleKeyboard() {
   // EPC only, one per line, like a barcode/QR scanner: code then Enter.
   for (size_t i = 0; i < gExportTotal && !gExportAborted; ++i) {
     const ExportEntry &entry = gExportLog[i];
+    if (!markTyped(entry.epc)) {  // same EPC seen on both channels: type it once
+      gExportDone = i + 1;
+      continue;
+    }
     String row = String(entry.epc) + '\n';
     typeCharByChar(row);
     gExportDone = i + 1;
@@ -488,7 +856,7 @@ void typeLogOverBleKeyboard() {
   // key is still held down, which spams autorepeat forever - this one
   // call matters far more than any other, so retry it.
   for (int attempt = 0; attempt < 3; ++attempt) {
-    gBleKeyboard.releaseAll();
+    kb::sendState(0, 0);
     delay(15);
   }
   gTypingInProgress = false;
@@ -516,19 +884,43 @@ void pollExportButton() {
     return;
   }
   if (gExportLogSize == 0) {
-    gStatusMessage = "No data to export";
-    gStatusMessageUntilMs = now + kStatusMessageMs;
+    // Nothing logged: type a test line, so the phone/PC link can be checked
+    // without scanning (put the cursor in a text box first).
+    if (bleReady()) {
+      gTypingInProgress = true;
+      gExportAborted = false;
+      const uint32_t r0 = kb::resends();
+      typeCharByChar("RFID-TEST-123\n");
+      gTypingInProgress = false;
+      gStatusMessage = "No data - typed RFID-TEST-123 (fix:" + String(kb::resends() - r0) + ")";
+    } else {
+      gStatusMessage = "No data to export";
+    }
+    gStatusMessageUntilMs = now + kStatusMessageMs * 2;
+    gScreenDirty = true;
+    return;
+  }
+
+  if (!bleReady()) {
+    // Nothing would reach the PC: say so and keep the log for the next try
+    // (this used to report "Exported" and drop the rows).
+    gStatusMessage = kb::authFailed() ? "Pair FAILED: forget RFID-Scanner on phone/PC, pair again"
+                     : kb::connected() ? "Keyboard pairing... wait" : "Keyboard NOT linked - pair RFID-Scanner";
+    Serial.println("[EXPORT] refused: BLE keyboard not connected");
+    gStatusMessageUntilMs = now + kStatusMessageMs * 2;
     gScreenDirty = true;
     return;
   }
 
   sendScanControl("export");
-  gLiveExportActive = true;
+  clearTyped();
+  // No "live" mode any more: tags read after an export are NOT typed by
+  // themselves (it surprised people: start scanning again -> a code typed).
+  // They go into the log and are sent with the next white-button press.
+  gLiveExportActive = false;
 
   size_t exported = gExportLogSize;
-  if (gBleKeyboard.isConnected()) {
-    typeLogOverBleKeyboard();
-  }
+  typeLogOverBleKeyboard();
 
   if (gExportAborted) {
     // Cancelled with red: keep the log so the rest can be exported again.
@@ -541,7 +933,8 @@ void pollExportButton() {
   }
 
   gExportLogSize = 0; // next batch starts fresh
-  gStatusMessage = "Exported " + String(exported) + " rows";
+  gStatusMessage = "Exported " + String(exported) + " rows" +
+      String(" fix:") + String(kb::resends());
   Serial.printf("[EXPORT] live mode on, sent %u rows\n", static_cast<unsigned>(exported));
   gStatusMessageUntilMs = millis() + kStatusMessageMs;
   gScreenDirty = true;
@@ -551,7 +944,12 @@ void pollExportButton() {
 // `scan_control reset` command (the Pi clears its own tag tables) and
 // clears the ESP32's own export log/counter, without rebooting anything.
 void pollClearButton() {
+  // A contact that bounces/flickers open for a moment while held must not
+  // restart the 1.5 s hold (that made the clear + flash "sometimes" fail).
+  static uint32_t lastDownMs = 0;
   bool pressed = digitalRead(kYellowButtonPin) == LOW;
+  if (pressed) lastDownMs = millis();
+  else if (gYellowPressStartMs != 0 && millis() - lastDownMs < 120) pressed = true;
   if (!pressed) {
     gYellowPressStartMs = 0;
     gYellowHoldHandled = false;
@@ -574,6 +972,8 @@ void pollClearButton() {
   }
 
   sendScanControl("reset");
+  gLiveExportActive = false;
+  gFlashStartMs = millis() | 1;
   gExportLogSize = 0;
   for (uint8_t channel = 1; channel <= 2; ++channel) {
     gChannels[channel] = ChannelState{};
@@ -726,7 +1126,7 @@ void redraw() {
   gScreen.setTextColor(TFT_WHITE, TFT_BLACK);
   gScreen.drawString("RFID Monitor", 4, 2, 2);
 
-  gScreen.fillCircle(220, 8, 4, gBleKeyboard.isConnected() ? TFT_GREEN : TFT_DARKGREY);
+  gScreen.fillCircle(220, 8, 4, bleReady() ? TFT_GREEN : (kb::connected() ? TFT_ORANGE : TFT_DARKGREY));
 
   // Pi link: LINKED = valid frame within the timeout, GARBLED = bytes are
   // arriving but none parse (check baud/polarity/noise), NO LINK = silence.
@@ -753,9 +1153,17 @@ void redraw() {
 
   drawFooterStatusLine(4, 113);
 
-  gScreen.setTextColor(gBleKeyboard.isConnected() ? TFT_GREEN : TFT_DARKGREY, TFT_BLACK);
-  String linkLine = gBleKeyboard.isConnected() ? "PC keyboard linked" : "PC keyboard waiting...";
-  if (gLiveExportActive) linkLine += "  LIVE";
+  gScreen.setTextColor(bleReady() ? TFT_GREEN : (kb::connected() ? TFT_ORANGE : TFT_DARKGREY), TFT_BLACK);
+  String linkLine = bleReady() ? "Keyboard linked"
+                  : kb::authFailed() ? "Pair FAILED - forget & pair again"
+                  : (kb::connected() ? "Keyboard pairing..." : "Keyboard waiting...");
+  if (kb::connected()) {
+    // diagnostics: A auth (1 ok, 0 none, -1 fail), S subscriptions by the
+    // phone/PC, C reports confirmed sent, F failed, R resent
+    linkLine += " W" + String(gBadLines) + " A" + String(kb::authState()) + " S" + String(kb::subscribed() ? 1 : 0) + " C" + String(kb::sent()) +
+                " R" + String(kb::resends());
+  }
+
   gScreen.drawString(linkLine, 4, 124, 1);
 
   gScreen.pushSprite(0, 0);
@@ -792,18 +1200,24 @@ void setup() {
   gScreen.createSprite(240, 135);
   gScreen.setSwapBytes(true);
 
-  gBleKeyboard.begin();
+  kb::begin(kBleKeyboardName);
   // Default HW RX buffer is 256 bytes, which a several-second BLE-keyboard
   // export easily outlasts even with the mid-type draining above - a bigger
   // buffer gives that draining more slack before bytes actually get lost.
   gWireSerial.setRxBufferSize(4096);
-  gWireSerial.begin(kWireBaud, SERIAL_8N1, kWireRxPin, kWireTxPin);
+  // RX FIFO-full interrupt at 32 bytes (default 112): the 128-byte hardware
+  // FIFO then has ~96 bytes (17 ms at 57600) of slack when BLE or a flash
+  // write delays the UART interrupt. With 112 the slack was ~3 ms and bytes
+  // got lost (garbled codes, failed updates over the wire).
+  gWireSerial.begin(kWireBaud, SERIAL_8N1, kWireRxPin, kWireTxPin, false, 20000UL, 32);
 
   gScreenDirty = true;
 }
 
 void loop() {
   pollWireSerial();
+  pollOtaTimeout();
+  if (gOtaActive) return;  // keep the loop tight while flashing: wire link only
   pollChannelPin();
   pollExportButton();
   pollClearButton();

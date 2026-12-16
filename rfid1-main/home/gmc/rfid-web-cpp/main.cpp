@@ -41,6 +41,7 @@
 #include <memory>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -112,6 +113,8 @@ struct Config {
     // Which channel to scan: -1 = follow the ESP32 channel switch, 0 = all
     // antennas, 1 = channel 1 (antennas 1-2), 2 = channel 2 (antennas 3-4).
     int gateMode = -1;
+    // ESP32 panel shows/types the decoded text instead of hex when the EPC is text.
+    bool esp32Text = true;
 };
 
 std::array<AntennaState, ReceiverCount> antennaStates;
@@ -119,6 +122,19 @@ std::mutex antennaMutex;  // guards antennaStates, readings, bufferReadings, liv
 std::vector<Reading> readings;
 std::vector<Reading> bufferReadings;
 std::map<std::string, LiveTag> liveTags;
+
+// Verify session: how many physical tags carry each EPC. Two tags written
+// with the same label have the same EPC, so they are told apart by counting
+// how often that EPC answers within ONE inventory round (max over rounds).
+struct VerifyCount {
+    int copies = 0;      // max answers of this EPC within a single round
+    int reads = 0;
+    int64_t firstMs = 0;
+    int64_t lastMs = 0;
+    int antennas = 0;    // bit mask of antennas that saw it
+};
+std::map<std::string, VerifyCount> verifyCounts;  // guarded by antennaMutex
+int64_t verifyStartMs = 0;
 
 std::mutex configMutex;
 Config config;
@@ -130,6 +146,7 @@ std::atomic<bool> scanEnabled{false};
 std::atomic<bool> bufferMode{false};
 std::atomic<bool> bufferLogAvailable{false};
 std::atomic<bool> esp32BridgeRunning{true};
+std::atomic<int> logGen{0};  // bumped whenever the log is cleared, so the web page reloads it
 std::atomic<bool> esp32Connected{false};
 // Channel reported by the ESP32 switch (GPIO25): 0 = unknown, 1 or 2.
 std::atomic<int> esp32Gate{0};
@@ -245,6 +262,25 @@ bool hexToBytes(std::string hex, std::vector<unsigned char>& out) {
     return true;
 }
 
+// EPC hex -> readable text, when the EPC holds ASCII (e.g. written as a
+// label like "U704-RSB-2R-110"). Trailing 00 padding is dropped. Returns ""
+// if any byte is not printable ASCII, so normal numeric EPCs stay hex.
+std::string epcText(const std::string& hex) {
+    if (hex.empty() || hex.size() % 2) return "";
+    std::string text;
+    for (size_t i = 0; i < hex.size(); i += 2) {
+        const int byte = std::stoi(hex.substr(i, 2), nullptr, 16);
+        text.push_back(static_cast<char>(byte));
+    }
+    // trailing 00 padding, spaces and a copy-number byte (0x01-0x1F, added by
+    // the batch writer so two tags with the same label still differ) are not text
+    while (!text.empty() && (static_cast<unsigned char>(text.back()) < 0x20 || text.back() == ' ')) text.pop_back();
+    if (text.size() < 2) return "";
+    for (const char c : text)
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E) return "";
+    return text;
+}
+
 std::string upper(std::string s) {
     for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     return s;
@@ -305,7 +341,7 @@ std::string configToJson(const Config& c) {
     arr("yaw", c.yaw);
     arr("tilt", c.tilt);
     arr("beam", c.beam);
-    out << "],\"level_split\":" << c.levelSplit << ",\"gate_mode\":" << c.gateMode << "}";
+    out << "],\"level_split\":" << c.levelSplit << ",\"gate_mode\":" << c.gateMode << ",\"esp32_text\":" << (c.esp32Text ? "true" : "false") << "}";
     return out.str();
 }
 
@@ -345,6 +381,7 @@ bool applyConfigJson(Config& c, const std::string& body, std::string& error) {
     if (!angles("yaw", c.yaw, -360, 360)) return false;
     if (!angles("tilt", c.tilt, -90, 90)) return false;
     if (!angles("beam", c.beam, 10, 180)) return false;
+    if (jsonHasKey(body, "esp32_text")) c.esp32Text = body.find("\"esp32_text\":true") != std::string::npos || body.find("\"esp32_text\": true") != std::string::npos;
     if (jsonHasKey(body, "gate_mode")) {
         const int g = jsonInteger(body, "gate_mode", -2);
         if (g < -1 || g > 2) { error = "gate_mode must be -1, 0, 1 or 2"; return false; }
@@ -410,13 +447,33 @@ std::string buildStatusJson(bool scanning) {
     return out.str();
 }
 
+// Same CRC-32 as the ESP32 (otaCrc32): lets the ESP32 reject a scan_result
+// whose EPC text lost or changed a byte on the RS-422 wire, instead of
+// logging and typing e.g. "DENSIT-059" as a separate tag.
+uint32_t textCrc32(const std::string& text) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (const unsigned char ch : text) {
+        crc ^= ch;
+        for (int b = 0; b < 8; ++b) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
 std::string buildScanResultJson(const Reading& reading) {
     std::ostringstream out;
+    // The ESP32 shows and types the "epc" field as-is: send the text form
+    // when the tag holds text (and the setting is on), otherwise hex.
+    std::string shown = reading.epc;
+    if (configSnapshot().esp32Text) {
+        const std::string text = epcText(reading.epc);
+        if (!text.empty()) shown = text;
+    }
     out << "{\"type\":\"scan_result\",\"antenna\":" << reading.antenna
-        << ",\"epc\":\"" << jsonEscape(reading.epc) << "\""
+        << ",\"epc\":\"" << jsonEscape(shown) << "\""
         << ",\"rssi\":" << reading.rssi
         << ",\"count\":" << reading.count
-        << ",\"ts\":" << epochMillisNow() << "}";
+        << ",\"ts\":" << epochMillisNow()
+        << ",\"c\":" << textCrc32(shown) << "}";  // ESP32 drops the line if a byte got lost on the wire
     return out.str();
 }
 
@@ -448,7 +505,92 @@ bool applyScanControl(const std::string& action, const std::string& mode) {
     return true;
 }
 
+// ------------------------------------------------------------- filter ------
+// Optional list of labels (from Excel). When on, only tags whose text is in
+// the list are logged, shown and sent to the ESP32 (so BLE types only those).
+// Verify keeps counting everything. Saved to rfid-filter.txt: first line
+// "on"/"off", then one value per line.
+const std::string FilterPath = envOr("RFID_FILTER", WebRoot + "/rfid-filter.txt");
+std::mutex filterMutex;
+bool filterOn = false;
+std::vector<std::string> filterValues;
+std::set<std::string> filterSet;  // normalised
+std::set<std::string> filterHidden;  // EPCs the filter has dropped (shown as a count on the web page)
+
+std::string normLabel(const std::string& s) {
+    std::string out;
+    for (const char c : s) {
+        if (c == '-' || std::isspace(static_cast<unsigned char>(c))) continue;
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
+    return out;
+}
+
+bool filterPasses(const std::string& epc) {
+    std::lock_guard<std::mutex> lock(filterMutex);
+    if (!filterOn || filterSet.empty()) return true;
+    const std::string text = epcText(epc);
+    const bool pass = !text.empty() && filterSet.count(normLabel(text)) > 0;
+    if (!pass && filterHidden.size() < 5000) filterHidden.insert(epc);
+    return pass;
+}
+
+void setFilterLocked(bool on, const std::vector<std::string>& values) {
+    filterOn = on;
+    filterValues.clear();
+    filterSet.clear();
+    filterHidden.clear();
+    for (const auto& v : values) {
+        const std::string n = normLabel(v);
+        if (n.empty() || filterSet.count(n)) continue;
+        filterSet.insert(n);
+        filterValues.push_back(v);
+    }
+}
+
+bool saveFilterLocked() {
+    const std::string tmp = FilterPath + ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::trunc);
+        if (!out) return false;
+        out << (filterOn ? "on" : "off") << "\n";
+        for (const auto& v : filterValues) out << v << "\n";
+        if (!out) return false;
+    }
+    return std::rename(tmp.c_str(), FilterPath.c_str()) == 0;
+}
+
+void loadFilter() {
+    std::ifstream in(FilterPath);
+    if (!in) return;
+    std::string line;
+    bool on = false;
+    std::vector<std::string> values;
+    if (std::getline(in, line)) on = line.rfind("on", 0) == 0;
+    while (std::getline(in, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (!line.empty()) values.push_back(line);
+    }
+    std::lock_guard<std::mutex> lock(filterMutex);
+    setFilterLocked(on, values);
+    std::cerr << "Filter: " << filterValues.size() << " values, " << (filterOn ? "on" : "off") << std::endl;
+}
+
+std::string filterJson() {
+    std::lock_guard<std::mutex> lock(filterMutex);
+    std::ostringstream out;
+    out << "{\"on\":" << (filterOn ? "true" : "false") << ",\"count\":" << filterValues.size() << ",\"hidden\":" << filterHidden.size() << ",\"values\":[";
+    for (size_t i = 0; i < filterValues.size(); ++i) out << (i ? "," : "") << "\"" << jsonEscape(filterValues[i]) << "\"";
+    out << "]}";
+    return out.str();
+}
+
 void resetReadings() {
+    ++logGen;
+    {
+        std::lock_guard<std::mutex> lock(filterMutex);
+        filterHidden.clear();
+    }
     std::lock_guard<std::mutex> lock(antennaMutex);
     readings.clear();
     bufferReadings.clear();
@@ -526,6 +668,216 @@ int openEsp32Serial() {
     return -1;
 }
 
+// ------------------------------------------------- ESP32 firmware update ---
+// Pushes a new ESP32 firmware image over the RS-422 wire (see the OTA
+// section in the ESP32 main.cpp / PROTOCOL.md). Runs inside esp32Loop, the
+// only thread that writes to that serial port, so normal traffic pauses.
+
+struct OtaState {
+    std::string state = "idle";  // idle | queued | running | done | error
+    size_t sent = 0;
+    size_t total = 0;
+    int baud = 57600;
+    std::string message;
+};
+std::mutex otaMutex;
+OtaState ota;
+std::vector<unsigned char> otaImage;
+std::atomic<bool> otaPending{false};
+
+void otaSet(const std::string& state, const std::string& message) {
+    std::lock_guard<std::mutex> lock(otaMutex);
+    ota.state = state;
+    ota.message = message;
+    std::cerr << "ESP32 OTA: " << state << " - " << message << std::endl;
+}
+
+std::string base64Encode(const unsigned char* data, size_t len) {
+    static constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((len + 2) / 3 * 4);
+    for (size_t i = 0; i < len; i += 3) {
+        const uint32_t n = (uint32_t(data[i]) << 16) | (i + 1 < len ? uint32_t(data[i + 1]) << 8 : 0) | (i + 2 < len ? data[i + 2] : 0);
+        out += table[(n >> 18) & 63];
+        out += table[(n >> 12) & 63];
+        out += i + 1 < len ? table[(n >> 6) & 63] : '=';
+        out += i + 2 < len ? table[n & 63] : '=';
+    }
+    return out;
+}
+
+uint32_t crc32(const unsigned char* data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; ++b) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
+
+void setSerialBaud(int fd, int baud) {
+    termios settings{};
+    tcgetattr(fd, &settings);
+    const speed_t speed = baud == 230400 ? B230400 : baud == 115200 ? B115200 : B57600;
+    cfsetispeed(&settings, speed);
+    cfsetospeed(&settings, speed);
+    tcdrain(fd);
+    tcsetattr(fd, TCSANOW, &settings);
+    tcflush(fd, TCIFLUSH);
+}
+
+bool writeLine(int fd, const std::string& line) {
+    const std::string data = line + "\n";
+    size_t done = 0;
+    while (done < data.size()) {
+        const ssize_t n = write(fd, data.data() + done, data.size() - done);
+        if (n <= 0) return false;
+        done += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+struct OtaAck {
+    bool got = false;
+    bool ok = false;
+    std::string msg;
+};
+
+// Waits for {"type":"ota_ack","seq":seq,...}; other lines are handed to the
+// normal handler (e.g. a channel switch that happens meanwhile).
+OtaAck waitOtaAck(int fd, int seq, int timeoutMs, std::string& rx) {
+    OtaAck ack;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        size_t nl;
+        while ((nl = rx.find('\n')) != std::string::npos) {
+            std::string line = rx.substr(0, nl);
+            rx.erase(0, nl + 1);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (jsonValue(line, "type") == "ota_ack") {
+                if (jsonInteger(line, "seq", -100) != seq) continue;  // stale ack
+                ack.got = true;
+                static const std::regex okTrue("\"ok\"\\s*:\\s*true");
+                ack.ok = std::regex_search(line, okTrue);
+                ack.msg = jsonValue(line, "msg");
+                return ack;
+            }
+            processEsp32Line(line);
+        }
+        fd_set set;
+        FD_ZERO(&set);
+        FD_SET(fd, &set);
+        timeval tv{0, 50000};
+        if (select(fd + 1, &set, nullptr, nullptr, &tv) > 0) {
+            char buf[1024];
+            const ssize_t n = read(fd, buf, sizeof(buf));
+            if (n > 0) rx.append(buf, static_cast<size_t>(n));
+            if (rx.size() > 16384) rx.clear();
+        }
+    }
+    return ack;
+}
+
+// One full update attempt at the given baud. Returns "" on success, or an
+// error text. sets retryable=true when a slower retry makes sense.
+std::string otaAttempt(int fd, const std::vector<unsigned char>& image, int baud, bool& retryable) {
+    retryable = false;
+    std::string rx;
+    tcflush(fd, TCIFLUSH);
+    writeLine(fd, "{\"type\":\"ota_begin\",\"size\":" + std::to_string(image.size()) + ",\"baud\":" + std::to_string(baud) + "}");
+    OtaAck ack = waitOtaAck(fd, -1, 6000, rx);
+    if (!ack.got) return "ESP32 did not answer - its firmware does not support updates over the wire yet (needs one USB flash first)";
+    if (!ack.ok) return "ESP32 refused the update: " + ack.msg +
+        (ack.msg.find("too") != std::string::npos || ack.msg.find("Partition") != std::string::npos ? " (old partition table: needs one USB flash)" : " - try again; if it repeats, update once over USB (esp32-usb/FLASH.bat)");
+
+    if (baud != 57600) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));  // ESP32 switches after its reply
+        setSerialBaud(fd, baud);
+        rx.clear();
+        bool synced = false;
+        for (int i = 0; i < 4 && !synced; ++i) {
+            writeLine(fd, "{\"type\":\"ota_sync\"}");
+            synced = waitOtaAck(fd, -2, 700, rx).ok;
+        }
+        if (!synced) {
+            setSerialBaud(fd, 57600);
+            retryable = true;
+            return "no answer at " + std::to_string(baud) + " baud";
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(otaMutex);
+        ota.baud = baud;
+        ota.sent = 0;
+    }
+
+    constexpr size_t Chunk = 512;
+    const int chunks = static_cast<int>((image.size() + Chunk - 1) / Chunk);
+    for (int seq = 0; seq < chunks; ++seq) {
+        const size_t off = static_cast<size_t>(seq) * Chunk;
+        const size_t len = std::min(Chunk, image.size() - off);
+        const std::string line = "{\"type\":\"ota_data\",\"seq\":" + std::to_string(seq) + ",\"crc\":" +
+                                 std::to_string(crc32(image.data() + off, len)) + ",\"d\":\"" + base64Encode(image.data() + off, len) + "\"}";
+        bool ok = false;
+        std::string lastMsg = "no answer";
+        for (int tries = 0; tries < 10 && !ok; ++tries) {
+            if (!writeLine(fd, line)) return "serial write failed";
+            ack = waitOtaAck(fd, seq, 2000, rx);
+            ok = ack.ok;
+            if (ack.got && !ack.ok) lastMsg = ack.msg;
+            if (ack.got && !ack.ok && ack.msg != "bad chunk" && ack.msg != "wrong seq") break;  // fatal on the ESP32 side
+        }
+        if (!ok) {
+            writeLine(fd, "{\"type\":\"ota_abort\"}");
+            setSerialBaud(fd, 57600);
+            retryable = baud != 57600 && lastMsg == "no answer";
+            return "chunk " + std::to_string(seq) + " failed: " + lastMsg;
+        }
+        std::lock_guard<std::mutex> lock(otaMutex);
+        ota.sent = off + len;
+    }
+    writeLine(fd, "{\"type\":\"ota_end\"}");
+    ack = waitOtaAck(fd, -3, 20000, rx);
+    setSerialBaud(fd, 57600);
+    if (!ack.got) return "no answer after the last chunk (ESP32 may still be on the old firmware)";
+    if (!ack.ok) return "ESP32 rejected the image: " + ack.msg;
+    return "";
+}
+
+void runOta(int fd) {
+    std::vector<unsigned char> image;
+    {
+        std::lock_guard<std::mutex> lock(otaMutex);
+        image.swap(otaImage);
+        ota.state = "running";
+        ota.sent = 0;
+        ota.total = image.size();
+        ota.message = "starting";
+    }
+    std::cerr << "ESP32 OTA: sending " << image.size() << " bytes" << std::endl;
+    bool retryable = false;
+    std::string error = otaAttempt(fd, image, 230400, retryable);
+    if (!error.empty() && retryable) {
+        otaSet("running", "high speed not available (" + error + ") - continuing at normal speed 57600, takes about 5-8 minutes");
+        std::this_thread::sleep_for(std::chrono::seconds(9));  // ESP32 times out and drops back to 57600
+        error = otaAttempt(fd, image, 57600, retryable);
+    }
+    {
+        std::lock_guard<std::mutex> lock(esp32QueueMutex);
+        esp32Queue.clear();  // stale lines from the update window
+    }
+    if (error.empty()) otaSet("done", "update OK - ESP32 is restarting with the new firmware");
+    else otaSet("error", error);
+}
+
+std::string otaJson() {
+    std::lock_guard<std::mutex> lock(otaMutex);
+    std::ostringstream out;
+    out << "{\"state\":\"" << ota.state << "\",\"sent\":" << ota.sent << ",\"total\":" << ota.total << ",\"baud\":" << ota.baud
+        << ",\"message\":\"" << jsonEscape(ota.message) << "\",\"esp32\":" << (esp32Connected ? "true" : "false") << "}";
+    return out.str();
+}
+
 void esp32Loop() {
     bool loggedMissing = false;
     while (esp32BridgeRunning) {
@@ -545,6 +897,11 @@ void esp32Loop() {
         std::string rxBuffer;
         bool linkOk = true;
         while (linkOk && esp32BridgeRunning) {
+            if (otaPending.exchange(false)) {
+                runOta(serial);
+                lastHeartbeat = std::chrono::steady_clock::now();
+                rxBuffer.clear();
+            }
             std::string line;
             {
                 std::lock_guard<std::mutex> lock(esp32QueueMutex);
@@ -660,6 +1017,7 @@ struct TagHit {
     int antenna = 0;
     std::string epc;
     int rssi = 0;
+    int count = 1;  // tags answering with this EPC in one round (identical EPCs = several tags)
 };
 
 // Parses one inventory response frame. Returns the status byte.
@@ -702,20 +1060,31 @@ void recordHit(const TagHit& hit) {
     std::lock_guard<std::mutex> lock(antennaMutex);
     antennaStates[hit.antenna - 1].detected = true;
     antennaStates[hit.antenna - 1].lastSeen = std::chrono::steady_clock::now();
+    if (!filterPasses(hit.epc)) return;  // not in the filter list: not logged, not sent to the ESP32
 
     auto& targetReadings = bufferMode ? bufferReadings : readings;
     const auto existing = std::find_if(targetReadings.begin(), targetReadings.end(), [&](const Reading& r) {
         return r.antenna == hit.antenna && r.epc == hit.epc;
     });
+    // Tell the ESP32 about a tag when it is new, then at most once a second
+    // per tag+antenna: one line per hit (thousands a minute) overran the
+    // 57600 baud wire and corrupted lines.
+    static std::map<std::string, int64_t> esp32LastSent;  // guarded by antennaMutex
+    if (esp32LastSent.size() > 4000) esp32LastSent.clear();  // before taking a reference into it
+    const std::string sentKey = std::to_string(hit.antenna) + hit.epc;
+    auto& lastSent = esp32LastSent[sentKey];
+    const bool sendNow = lastSent == 0 || nowMs - lastSent >= 1000;
+    if (sendNow) lastSent = nowMs;
     if (existing != targetReadings.end()) {
         ++existing->count;
         existing->rssi = hit.rssi;
         existing->rssiMax = std::max(existing->rssiMax, hit.rssi);
         existing->timestamp = timestampNow();
-        queueEsp32Reading(*existing);
+        if (sendNow) queueEsp32Reading(*existing);
     } else {
         targetReadings.push_back({hit.antenna, hit.epc, hit.rssi, hit.rssi, 1, timestampNow()});
         queueEsp32Reading(targetReadings.back());
+        lastSent = nowMs;
     }
     const size_t maxReadings = bufferMode ? 5000 : 500;
     const size_t trimCount = bufferMode ? 500 : 100;
@@ -759,6 +1128,7 @@ struct TagJob {
     int wordPtr = 0;      // user memory start word
     std::string data;     // hex
     std::string password; // 8 hex chars
+    int rounds = 3;       // inventory rounds used to find tags (batch mode uses fewer, for speed)
     std::promise<TagJobResult> promise;
 };
 
@@ -893,12 +1263,17 @@ public:
         const int power = job.power >= 0 ? job.power : cfg.writePower;
         setPower(power);
 
-        // 1) See which tags are in front of the chosen antenna (3 rounds).
+        // 1) See which tags are in front of the chosen antenna. count = how
+        //    many tags answer with that EPC within one round (max over rounds).
         std::map<std::string, TagHit> seen;
-        for (int round = 0; round < 3; ++round) {
+        for (int round = 0; round < job.rounds; ++round) {
+            std::map<std::string, int> inRound;
             for (const auto& hit : inventory(job.antenna, 600)) {
+                const int n = ++inRound[hit.epc];
                 auto it = seen.find(hit.epc);
-                if (it == seen.end() || hit.rssi > it->second.rssi) seen[hit.epc] = hit;
+                if (it == seen.end()) { seen[hit.epc] = hit; it = seen.find(hit.epc); }
+                else if (hit.rssi > it->second.rssi) it->second.rssi = hit.rssi;
+                it->second.count = std::max(it->second.count, n);
             }
         }
         for (const auto& kv : seen) result.seen.push_back(kv.second);
@@ -983,20 +1358,32 @@ public:
                 return result;
             }
 
-            // EPC: verify by inventory - the tag must now answer with the new EPC.
-            bool newSeen = false, oldSeen = false;
-            for (int round = 0; round < 3 && !newSeen; ++round) {
-                for (const auto& hit : inventory(job.antenna, 600)) {
-                    if (hit.epc == newEpc) newSeen = true;
-                    if (hit.epc == target) oldSeen = true;
-                }
+            // EPC: the tag itself acknowledged the write -> done.
+            if (writeOk) {
+                result.ok = true;
+                result.message = "written (tag ACK): " + target + " -> " + newEpc;
+                return result;
             }
-            if (newSeen) {
+            // No ACK (reply lost or error): only call it written if MORE tags now
+            // answer with the new EPC than before. Just "new EPC is on the antenna"
+            // is not enough - the other tag of a pair may already carry it.
+            const int newBefore = seen.count(newEpc) ? seen[newEpc].count : 0;
+            int newAfter = 0, oldAfter = 0;
+            for (int round = 0; round < 3 && newAfter <= newBefore; ++round) {
+                int n = 0, o = 0;
+                for (const auto& hit : inventory(job.antenna, 600)) {
+                    if (hit.epc == newEpc) ++n;
+                    if (hit.epc == target) ++o;
+                }
+                newAfter = std::max(newAfter, n);
+                oldAfter = std::max(oldAfter, o);
+            }
+            if (newAfter > newBefore) {
                 result.ok = true;
                 result.message = "written and verified: " + target + " -> " + newEpc;
                 return result;
             }
-            if (!oldSeen) {
+            if (oldAfter == 0) {
                 result.message = "tag left the field during write (" + lastError + ")";
                 return result;
             }
@@ -1097,10 +1484,24 @@ void readerLoop() {
                 reader.setPower(power);
                 appliedPower[index] = reader.lastPowerOk() ? power : -1;
                 ++scanned;
+                std::map<std::string, int> roundCount;
                 for (const auto& hit : reader.inventory(index + 1, timeout)) {
                     // the reader reports the antenna itself; drop anything from the other channel
                     if (gate != 0 && channelOfAntenna(hit.antenna) != gate) continue;
                     recordHit(hit);
+                    ++roundCount[hit.epc];
+                }
+                if (!roundCount.empty()) {
+                    const int64_t nowMs = epochMillisNow();
+                    std::lock_guard<std::mutex> lock(antennaMutex);
+                    for (const auto& kv : roundCount) {
+                        auto& v = verifyCounts[kv.first];
+                        if (v.firstMs == 0) v.firstMs = nowMs;
+                        v.lastMs = nowMs;
+                        v.copies = std::max(v.copies, kv.second);
+                        v.reads += kv.second;
+                        v.antennas |= 1 << index;
+                    }
                 }
             }
             if (scanned == 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1239,7 +1640,8 @@ bool readRequest(int client, HttpRequest& request) {
     std::transform(lowerHead.begin(), lowerHead.end(), lowerHead.begin(), [](unsigned char c) { return std::tolower(c); });
     const auto cl = lowerHead.find("content-length:");
     if (cl != std::string::npos) contentLength = std::strtoul(head.c_str() + cl + 15, nullptr, 10);
-    if (contentLength > 65536) return false;
+    const size_t maxBody = (request.method == "POST" && request.path == "/api/esp32/ota") ? 4 * 1024 * 1024 : 65536;
+    if (contentLength > maxBody) return false;
     request.body = raw.substr(headerEnd + 4);
     while (request.body.size() < contentLength) {
         const ssize_t n = recv(client, buffer, sizeof(buffer), 0);
@@ -1261,7 +1663,7 @@ std::string queryParam(const std::string& query, const std::string& key) {
 
 std::string readingJson(const Reading& r) {
     return "{\"timestamp\":\"" + r.timestamp + "\",\"antenna\":" + std::to_string(r.antenna) + ",\"epc\":\"" + jsonEscape(r.epc) +
-           "\",\"rssi\":" + std::to_string(r.rssi) + ",\"rssi_max\":" + std::to_string(r.rssiMax) + ",\"count\":" + std::to_string(r.count) + "}";
+           "\",\"text\":\"" + jsonEscape(epcText(r.epc)) + "\",\"rssi\":" + std::to_string(r.rssi) + ",\"rssi_max\":" + std::to_string(r.rssiMax) + ",\"count\":" + std::to_string(r.count) + "}";
 }
 
 std::string readingsJson(const std::vector<Reading>& list, int filterAntenna) {
@@ -1283,7 +1685,8 @@ std::string stateJson() {
         << ",\"esp32\":" << (esp32Connected ? "true" : "false")
         << ",\"scanning\":" << (scanEnabled ? "true" : "false")
         << ",\"mode\":\"" << (bufferMode ? "buffer" : "normal") << "\""
-        << ",\"buffer_log_available\":" << (bufferLogAvailable ? "true" : "false");
+        << ",\"buffer_log_available\":" << (bufferLogAvailable ? "true" : "false")
+        << ",\"log_gen\":" << logGen.load();
     {
         const Config cfg = configSnapshot();
         out << ",\"gate_mode\":" << cfg.gateMode << ",\"gate\":" << effectiveGate(cfg.gateMode) << ",\"esp32_gate\":" << esp32Gate.load();
@@ -1308,7 +1711,7 @@ std::string liveJson(int windowMs) {
         if (nowMs - kv.second.lastMs > windowMs) continue;
         if (!first) out << ",";
         first = false;
-        out << "{\"epc\":\"" << kv.first << "\",\"age\":" << nowMs - kv.second.lastMs << ",\"ant\":[";
+        out << "{\"epc\":\"" << kv.first << "\",\"text\":\"" << jsonEscape(epcText(kv.first)) << "\",\"age\":" << nowMs - kv.second.lastMs << ",\"ant\":[";
         for (int i = 0; i < ReceiverCount; ++i) {
             const auto& a = kv.second.ant[i];
             if (i) out << ",";
@@ -1322,9 +1725,9 @@ std::string liveJson(int windowMs) {
 }
 
 std::string csvExport(const std::vector<Reading>& list) {
-    std::string csv = "timestamp,antenna,epc,rssi,rssi_max,count\n";
+    std::string csv = "timestamp,antenna,epc,text,rssi,rssi_max,count\n";
     for (const auto& r : list)
-        csv += r.timestamp + "," + std::to_string(r.antenna) + "," + r.epc + "," + std::to_string(r.rssi) + "," + std::to_string(r.rssiMax) + "," + std::to_string(r.count) + "\n";
+        csv += r.timestamp + "," + std::to_string(r.antenna) + "," + r.epc + ",\"" + std::regex_replace(epcText(r.epc), std::regex("\""), "\"\"") + "\"," + std::to_string(r.rssi) + "," + std::to_string(r.rssiMax) + "," + std::to_string(r.count) + "\n";
     return csv;
 }
 
@@ -1353,7 +1756,7 @@ std::string runTagJob(const std::shared_ptr<TagJob>& job, int& httpStatus) {
     if (!result.readBack.empty()) out << ",\"read_back\":\"" << result.readBack << "\"";
     out << ",\"seen\":[";
     for (size_t i = 0; i < result.seen.size(); ++i)
-        out << (i ? "," : "") << "{\"epc\":\"" << result.seen[i].epc << "\",\"rssi\":" << result.seen[i].rssi << "}";
+        out << (i ? "," : "") << "{\"epc\":\"" << result.seen[i].epc << "\",\"text\":\"" << jsonEscape(epcText(result.seen[i].epc)) << "\",\"count\":" << result.seen[i].count << ",\"rssi\":" << result.seen[i].rssi << "}";
     out << "]}";
     return out.str();
 }
@@ -1427,6 +1830,7 @@ void handleClient(int client) {
         job->wordPtr = jsonInteger(req.body, "word_ptr", 0);
         job->data = jsonValue(req.body, "data");
         job->password = jsonValue(req.body, "password");
+        job->rounds = std::max(1, std::min(5, jsonInteger(req.body, "rounds", 3)));
         if (job->antenna < 1 || job->antenna > ReceiverCount) {
             bad("antenna must be 1-4");
         } else if (job->power > 33) {
@@ -1435,6 +1839,88 @@ void handleClient(int client) {
             int status = 200;
             const std::string body = runTagJob(job, status);
             out = httpResponse(status == 200 ? "200 OK" : std::to_string(status) + " Error", json, body);
+        }
+    } else if (m == "GET" && p == "/api/verify") {
+        std::ostringstream o;
+        std::lock_guard<std::mutex> lock(antennaMutex);
+        o << "{\"start\":" << verifyStartMs << ",\"now\":" << epochMillisNow() << ",\"tags\":[";
+        bool first = true;
+        for (const auto& kv : verifyCounts) {
+            if (!first) o << ",";
+            first = false;
+            o << "{\"epc\":\"" << kv.first << "\",\"text\":\"" << jsonEscape(epcText(kv.first)) << "\",\"copies\":" << kv.second.copies
+              << ",\"reads\":" << kv.second.reads << ",\"first\":" << kv.second.firstMs << ",\"last\":" << kv.second.lastMs
+              << ",\"antennas\":" << kv.second.antennas << "}";
+        }
+        o << "]}";
+        ok(o.str());
+    } else if (m == "GET" && p == "/api/filter") {
+        ok(filterJson());
+    } else if (m == "POST" && p == "/api/filter") {
+        // {"on":true|false, "list":"A\nB\n..."}; without "list" only on/off changes
+        const bool on = req.body.find("\"on\":true") != std::string::npos || req.body.find("\"on\": true") != std::string::npos;
+        bool saved;
+        {
+            std::lock_guard<std::mutex> lock(filterMutex);
+            std::vector<std::string> values = filterValues;
+            if (jsonHasKey(req.body, "list")) {
+                values.clear();
+                std::string list = jsonValue(req.body, "list");
+                std::string cur;
+                for (size_t i = 0; i <= list.size(); ++i) {
+                    if (i == list.size() || (list[i] == '\\' && i + 1 < list.size() && list[i + 1] == 'n')) {
+                        if (!cur.empty()) values.push_back(cur);
+                        cur.clear();
+                        if (i < list.size()) ++i;
+                    } else cur.push_back(list[i]);
+                }
+            }
+            setFilterLocked(on, values);
+            saved = saveFilterLocked();
+        }
+        if (on) {
+            // drop what is already listed but not in the filter
+            std::lock_guard<std::mutex> lock(antennaMutex);
+            auto keep = [](const Reading& r) { return !filterPasses(r.epc); };
+            readings.erase(std::remove_if(readings.begin(), readings.end(), keep), readings.end());
+            bufferReadings.erase(std::remove_if(bufferReadings.begin(), bufferReadings.end(), keep), bufferReadings.end());
+            for (auto it = liveTags.begin(); it != liveTags.end();) {
+                if (!filterPasses(it->first)) it = liveTags.erase(it); else ++it;
+            }
+        }
+        std::cerr << "Filter: " << (on ? "on" : "off") << std::endl;
+        ok("{\"status\":\"success\",\"saved\":" + std::string(saved ? "true" : "false") + ",\"filter\":" + filterJson() + "}");
+    } else if (m == "POST" && p == "/api/verify-clear") {
+        std::lock_guard<std::mutex> lock(antennaMutex);
+        verifyCounts.clear();
+        verifyStartMs = epochMillisNow();
+        ok("{\"status\":\"success\"}");
+    } else if (m == "GET" && p == "/api/esp32/ota") {
+        ok(otaJson());
+    } else if (m == "POST" && p == "/api/esp32/ota") {
+        const std::string& b = req.body;
+        std::string state;
+        {
+            std::lock_guard<std::mutex> lock(otaMutex);
+            state = ota.state;
+        }
+        if (state == "running" || state == "queued" || otaPending) {
+            out = httpResponse("409 Conflict", json, "{\"status\":\"error\",\"message\":\"an update is already running\"}");
+        } else if (!esp32Connected) {
+            out = httpResponse("503 Error", json, "{\"status\":\"error\",\"message\":\"ESP32 link is not connected\"}");
+        } else if (b.size() < 65536 || b.size() > 0x1E0000 || static_cast<unsigned char>(b[0]) != 0xE9) {
+            bad(b.size() > 0x1E0000 ? "firmware is bigger than the 1.9 MB app partition" : "not an ESP32 firmware .bin (use .pio/build/<env>/firmware.bin)");
+        } else {
+            {
+                std::lock_guard<std::mutex> lock(otaMutex);
+                otaImage.assign(b.begin(), b.end());
+                ota.state = "queued";
+                ota.sent = 0;
+                ota.total = b.size();
+                ota.message = "queued";
+            }
+            otaPending = true;
+            ok("{\"status\":\"success\",\"message\":\"update started\",\"size\":" + std::to_string(b.size()) + "}");
         }
     } else if (m == "GET" && p == "/api/get-ip") {
         ok("{\"ip\":\"" + localIp() + "\",\"gateway\":\"" + defaultGateway() + "\",\"status\":\"ok\"}");
@@ -1455,11 +1941,14 @@ void handleClient(int client) {
         }
         out = httpResponse("200 OK", "text/csv; charset=utf-8", csv, "Content-Disposition: attachment; filename=\"rfid-" + std::to_string(epochMillisNow() / 1000) + ".csv\"\r\n");
     } else if (m == "POST" && p == "/api/status-clear") {
+        ++logGen;
+        queueEsp32Line("{\"type\":\"clear\"}");  // clear the ESP32 panel log too
         std::lock_guard<std::mutex> lock(antennaMutex);
         readings.clear();
         liveTags.clear();
         ok("{\"status\":\"success\",\"message\":\"Status log cleared\"}");
     } else if (m == "POST" && p == "/api/buffer-clear") {
+        ++logGen;
         std::lock_guard<std::mutex> lock(antennaMutex);
         bufferReadings.clear();
         bufferLogAvailable = false;
@@ -1507,6 +1996,7 @@ int main() {
     }
     for (auto& p : appliedPower) p = -1;
     loadConfig();
+    loadFilter();
 
     const int server = socket(AF_INET, SOCK_STREAM, 0);
     if (server < 0) return 1;
